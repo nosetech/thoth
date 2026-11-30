@@ -31,3 +31,7 @@ notify:                       # Slack 通知。Webhook URL は .env の THOTH_SL
   auto_restart: true          # 自動再起動の上限到達を通知する
   cooldown: 600               # 同じ対象を再通知しない秒数（その間の件数は明けた後にまとめて通知）
   include_line: true          # エラー検知の通知にログ行（先頭 200 文字）を含める
+
+resources:                    # CPU・メモリ収集（プロセスツリー単位）
+  interval: 30                # 収集間隔（秒）。5 以上
+  retention_days: 7           # 収集結果の保持期間（日）

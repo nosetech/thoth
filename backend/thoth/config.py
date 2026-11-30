@@ -63,6 +63,15 @@ class NotifyConfig:
 
 
 NOTIFY_SEVERITIES = ("error", "warn")
+RESOURCES_MIN_INTERVAL = 5  # 収集の負荷を抑えるため、これより短い間隔は指定できない
+
+
+@dataclass(frozen=True)
+class ResourcesConfig:
+    """CPU・メモリ収集（#18）。"""
+
+    interval: int = 30  # 収集間隔（秒）。下限 RESOURCES_MIN_INTERVAL
+    retention_days: int = 7  # 収集結果の保持期間（日）
 
 
 @dataclass(frozen=True)
@@ -81,6 +90,7 @@ class Config:
     health: HealthConfig = field(default_factory=HealthConfig)
     errors: ErrorsConfig = field(default_factory=ErrorsConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
+    resources: ResourcesConfig = field(default_factory=ResourcesConfig)
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -141,6 +151,21 @@ def _notify(data: dict[str, Any]) -> NotifyConfig:
     )
 
 
+def _resources(data: dict[str, Any]) -> ResourcesConfig:
+    d = ResourcesConfig()
+    interval = _positive(data.get("interval", d.interval), "resources.interval")
+    if interval < RESOURCES_MIN_INTERVAL:
+        raise ConfigError(
+            f"resources.interval は {RESOURCES_MIN_INTERVAL} 以上の整数で指定してください"
+        )
+    return ResourcesConfig(
+        interval=interval,
+        retention_days=_positive(
+            data.get("retention_days", d.retention_days), "resources.retention_days"
+        ),
+    )
+
+
 def parse_config(raw: Any) -> Config:
     if raw is None:
         raw = {}
@@ -156,6 +181,7 @@ def parse_config(raw: Any) -> Config:
         "health",
         "errors",
         "notify",
+        "resources",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -169,6 +195,7 @@ def parse_config(raw: Any) -> Config:
     hl = _section(raw.get("health"), "health", HealthConfig)
     er = _section(raw.get("errors"), "errors", ErrorsConfig)
     nt = _section(raw.get("notify"), "notify", NotifyConfig)
+    rs = _section(raw.get("resources"), "resources", ResourcesConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -185,6 +212,7 @@ def parse_config(raw: Any) -> Config:
             ),
         ),
         notify=_notify(nt),
+        resources=_resources(rs),
     )
 
 

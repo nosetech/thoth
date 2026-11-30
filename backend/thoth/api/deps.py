@@ -10,6 +10,7 @@ from thoth.apps.registry import RegistryHolder
 from thoth.config import DEFAULT_APPS_PATH, Config, load_config
 from thoth.db.session import create_db_engine
 from thoth.process.manager import ProcessManager
+from thoth.resources.collector import ResourceCollector
 
 
 @lru_cache
@@ -34,6 +35,18 @@ def get_registry_holder() -> RegistryHolder:
 def get_process_manager() -> ProcessManager:
     cfg = get_config()
     return ProcessManager(get_engine(), cfg.resolve_path(cfg.log.dir))
+
+
+@lru_cache
+def get_resource_collector() -> ResourceCollector:
+    cfg = get_config()
+    return ResourceCollector(
+        get_engine(),
+        get_registry_holder(),
+        get_process_manager(),
+        cfg.resources.interval,
+        cfg.resources.retention_days,
+    )
 
 
 def get_session() -> Iterator[Session]:

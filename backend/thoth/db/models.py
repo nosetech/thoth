@@ -6,7 +6,7 @@
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlalchemy.types import TypeDecorator
 
@@ -173,3 +173,26 @@ class ErrorEvent(Base):
     line: Mapped[str] = mapped_column(Text, nullable=False)
     detected_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
     acknowledged_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class ResourceSample(Base):
+    """サービスのプロセスツリー（本体＋子孫）の CPU・メモリの 1 回分の収集結果（#18）。
+
+    cpu_percent は 1 コア = 100%。前回の収集が無い（起動直後・thoth 再起動直後）と求められないので
+    None。保持期間を過ぎたものは定期的に削除する。
+    """
+
+    __tablename__ = "resource_sample"
+    __table_args__ = (
+        Index("ix_resource_sample_service", "app_id", "service_id", "sampled_at"),
+        Index("ix_resource_sample_sampled", "sampled_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    app_id: Mapped[str] = mapped_column(String, nullable=False)
+    service_id: Mapped[str] = mapped_column(String, nullable=False)
+    pid: Mapped[int] = mapped_column(Integer, nullable=False)
+    cpu_percent: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rss_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    num_procs: Mapped[int] = mapped_column(Integer, nullable=False)
+    sampled_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
