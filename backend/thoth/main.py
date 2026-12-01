@@ -14,10 +14,17 @@ from thoth.api import (
     logs,
     mode,
     process,
+    resources,
     scheduled,
     service_health,
 )
-from thoth.api.deps import get_config, get_engine, get_process_manager, get_registry_holder
+from thoth.api.deps import (
+    get_config,
+    get_engine,
+    get_process_manager,
+    get_registry_holder,
+    get_resource_collector,
+)
 from thoth.db.migrate import upgrade_db
 from thoth.errors.detector import ErrorDetector
 from thoth.health.monitor import HealthMonitor
@@ -33,7 +40,8 @@ BACKEND_HOST = "127.0.0.1"
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    """ヘルスチェック（#12）・自動再起動（#13）・エラー検知（#16）・Slack 通知（#17）の常駐ループ。
+    """ヘルスチェック（#12）・自動再起動（#13）・エラー検知（#16）・Slack 通知（#17）・
+    CPU・メモリ収集（#18）の常駐ループ。
 
     設定・DB が不正なら起動しない。Slack の Webhook が未設定なら通知だけ無効にして起動する。
     """
@@ -61,14 +69,17 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             url,
             cfg.instance,
         )
+    collector = get_resource_collector()
     monitor.start()
     supervisor.start()
     detector.start()
     if notifier is not None:
         notifier.start()
+    collector.start()
     try:
         yield
     finally:
+        await collector.stop()
         if notifier is not None:
             await notifier.stop()
         await detector.stop()
@@ -82,6 +93,7 @@ app.include_router(service_health.router)
 app.include_router(scheduled.router)
 app.include_router(logs.router)
 app.include_router(errors.router)
+app.include_router(resources.router)
 app.include_router(auto_restart.router)
 app.include_router(apps.router)
 app.include_router(process.router)
