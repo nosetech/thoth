@@ -179,3 +179,55 @@ def test_collect_and_api(tmp_path, engine):  # noqa: F811
         assert by["web"]["state"] == "stopped" and by["web"]["cpu_percent"] is None
     finally:
         fastapi_app.dependency_overrides.clear()
+
+
+def test_unreadable_and_failure_are_reported(tmp_path, engine, monkeypatch):  # noqa: F811
+    mgr = ProcessManager(engine, tmp_path / "logs", settle=0.3)
+    app = make_apps(tmp_path, "- {id: idle, kind: process, start: [sleep, '60']}\n")
+    holder = FakeHolder([app])
+    collector = ResourceCollector(engine, holder, mgr, interval=5, retention_days=7)
+    fastapi_app.dependency_overrides[get_engine] = lambda: engine
+    fastapi_app.dependency_overrides[get_process_manager] = lambda: mgr
+    fastapi_app.dependency_overrides[get_registry_holder] = lambda: holder
+    fastapi_app.dependency_overrides[get_resource_collector] = lambda: collector
+    try:
+        c = TestClient(fastapi_app)
+        mgr.start(app, app.services[0])
+        # 本体を読めない（権限など）→ 収集待ちではなく unavailable
+        monkeypatch.setattr("thoth.resources.collector._measure", lambda pid: None)
+        collector.collect()
+        body = c.get("/api/resources").json()
+        assert body["services"][0]["state"] == "unavailable"
+        assert body["collector"]["last_error_at"] is None
+        monkeypatch.undo()
+        collector.collect()
+        assert c.get("/api/resources").json()["services"][0]["state"] == "ok"
+
+        # 停止要求後に終わった収集は保存しない
+        collector._stopping = True
+        collector.collect()
+        with Session(engine) as ses:
+            assert len(ses.scalars(select(ResourceSample)).all()) == 1
+        mgr.stop(app, app.services[0])
+    finally:
+        fastapi_app.dependency_overrides.clear()
+
+
+def test_loop_records_last_error(tmp_path, engine, monkeypatch):  # noqa: F811
+    import asyncio
+
+    mgr = ProcessManager(engine, tmp_path / "logs", settle=0.3)
+    collector = ResourceCollector(engine, FakeHolder([]), mgr, interval=5, retention_days=7)
+
+    def boom():
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(collector, "collect", boom)
+
+    async def run():
+        collector.start()
+        await asyncio.sleep(0.2)
+        await collector.stop()
+
+    asyncio.run(run())
+    assert collector.last_error_at is not None

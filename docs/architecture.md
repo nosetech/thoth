@@ -401,13 +401,13 @@ thoth が稼働中と把握している process サービスの CPU・メモリ�
 - **プロセスツリー単位**: 本体と子孫プロセスの合計。子孫は 1 回の収集で 1 度だけ作る親子表（全プロセスの `ppid`）から辿る（サービスごとに全プロセスを走査しない）。thoth は `start_new_session` で起動するが、デーモン化して親子関係が切れたプロセスは数えない。
 - **CPU 使用率**: 前回収集時からの CPU 時間（user + system）の増分を経過時間で割る（1 コア = 100%。複数コアを使うと 100% を超える）。`psutil.cpu_percent` のような待ち時間は入れない。前回の値が無い初回（起動直後・thoth 再起動直後）は求められないので `null`。前回以降に生まれた子プロセスは CPU 時間をすべて計上し、途中で終了した子の分は数えない。
 - **メモリ**: RSS の合計（共有ページは重複して数えるため、実際の使用量より大きく出ることがある）。USS は取得コストが大きいため使わない。
-- 本体が読めない（終了・権限なし）サービスは保存しない。1 回の失敗でループを止めない。収集は `asyncio.to_thread` で実行し、1 回の所要時間を `last_duration_ms` として API で返す（負荷の確認用。メモリに持つだけで保存しない）。
+- 本体が読めない（終了・権限なし）サービスは保存しない（API では `unavailable`）。1 回の失敗でループを止めない。停止時、スレッドで実行中の収集の結果は保存しない。収集は `asyncio.to_thread` で実行し、1 回の所要時間を `last_duration_ms` として API で返す（負荷の確認用。メモリに持つだけで保存しない）。
 
 ## API
-- `GET /api/resources`: `collector`（`interval` / `retention_days` / `last_run_at` / `last_duration_ms`）と、process サービスごとの最新値（`state`: `ok` / `pending`（稼働中だが今の PID の値が無い、または値が `interval` の 3 倍（下限 60 秒）より古い）/ `stopped`、`pid` / `cpu_percent` / `rss_bytes` / `num_procs` / `sampled_at`）。
+- `GET /api/resources`: `collector`（`interval` / `retention_days` / `last_run_at` / `last_duration_ms` / `last_error_at`（収集が例外で失敗した最後の時刻。メモリのみ））と、process サービスごとの最新値（`state`: `ok` / `pending`（稼働中だが今の PID の値が無い、または値が `interval` の 3 倍（下限 60 秒）より古い）/ `unavailable`（直近の収集で本体を読めなかった。権限など）/ `stopped`、`pid` / `cpu_percent` / `rss_bytes` / `num_procs` / `sampled_at`）。
 - `GET /api/resources/{app_id}/{service_id}/history?limit=`（新しい順。既定 120、最大 2000）。#19 のグラフ用。
 
 ## UI
-- `/resources`（`frontend/components/ResourcesView.tsx`、`lib/resources.ts`）。概要タイル（監視中のサービス数・合計 CPU・合計メモリ・収集間隔・最終収集・収集の所要時間）と、サービスごとの現在値（状態バッジ・CPU・メモリ・プロセス数・PID・収集日時・「APPS で確認」）。並べ替え（アプリ順 / CPU の高い順 / メモリの多い順）と「停止中も表示」。デスクトップは表（cosmic-ui の `Table`）、モバイルはカード。5 秒ポーリング（タブ非表示中は停止）。状態: 読み込み中・監視対象なし・収集待ち（thoth 起動直後で未収集）・取得エラー（再試行）。
+- `/resources`（`frontend/components/ResourcesView.tsx`、`lib/resources.ts`）。概要タイル（監視中のサービス数・合計 CPU・合計メモリ・収集間隔・最終収集・収集の所要時間）と、サービスごとの現在値（状態バッジ・CPU・メモリ・プロセス数・PID・収集日時・「APPS で確認」）。並べ替え（アプリ順 / CPU の高い順 / メモリの多い順）と「停止中も表示」。デスクトップは表（cosmic-ui の `Table`）、モバイルはカード。5 秒ポーリング（タブ非表示中は停止。取得に失敗しても続け、最後の値を残して警告を出す）。状態: 読み込み中・監視対象なし・収集待ち（thoth 起動直後で未収集）・取得エラー（再試行）・収集の失敗（`last_error_at` が最終収集より新しい）・取得できないサービス（`unavailable`）。
 - 使用している cosmic-ui: `Table`（#18 で取り込み。`TableHead` に `scope` / `colSpan` を通す最小限の変更あり）、`RadioGroup`、`Switch`、`Button`。
 - デザインとの差分: CPU・メモリの横棒メーターは未実装（cosmic-ui に該当部品が無いため）。グループ見出しのアプリ状態バッジ・「操作中」バッジは出さない（API に無い）。CPU の初回（`null`）は「計測中」と表示する。

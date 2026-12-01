@@ -52,7 +52,13 @@ test("procLabel / intervalLabel / nextCollectAt", () => {
   assert.equal(procLabel(5), "5 (本体+子4)");
   assert.equal(intervalLabel(30), "30 秒ごと");
   assert.equal(intervalLabel(120), "2 分ごと");
-  const c = { interval: 30, retention_days: 7, last_run_at: null, last_duration_ms: null };
+  const c = {
+    interval: 30,
+    retention_days: 7,
+    last_run_at: null,
+    last_duration_ms: null,
+    last_error_at: null,
+  };
   assert.equal(nextCollectAt(c), null);
   assert.equal(
     nextCollectAt({ ...c, last_run_at: "2026-01-01T00:00:00Z" }),

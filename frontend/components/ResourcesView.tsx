@@ -14,6 +14,7 @@ import {
   MemoryStick,
   RefreshCw,
   Square,
+  TriangleAlert,
 } from "lucide-react";
 import { Badge } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
@@ -73,6 +74,13 @@ function StateBadge({ s }: { s: ServiceResource }) {
         <span>収集待ち</span>
       </Badge>
     );
+  if (s.state === "unavailable")
+    return (
+      <Badge tone="warn">
+        <TriangleAlert size={12} aria-hidden="true" />
+        <span>取得できません</span>
+      </Badge>
+    );
   return (
     <Badge tone="muted">
       <Square size={12} aria-hidden="true" />
@@ -84,6 +92,7 @@ function StateBadge({ s }: { s: ServiceResource }) {
 /** 値が無い理由（停止中・収集待ち・CPU の初回）。 */
 function reason(s: ServiceResource, next: number | null): string | null {
   if (s.state === "stopped") return "停止中のため収集していません";
+  if (s.state === "unavailable") return "プロセスの情報を読めないため収集できません(権限など)";
   if (s.state === "pending")
     return next !== null && next > Date.now()
       ? `収集待ち(次回 ${new Date(next).toLocaleTimeString("ja-JP", { hour12: false })} 予定)`
@@ -207,6 +216,7 @@ export function ResourcesView() {
   const [now, setNow] = useState(0);
   const [live, setLive] = useState("");
   const inFlight = useRef(false);
+  const failed = useRef(false);
 
   const announce = useCallback((m: string) => {
     setLive("");
@@ -218,13 +228,13 @@ export function ResourcesView() {
     inFlight.current = true;
     try {
       setData(await apiFetch<Resources>("/api/resources"));
+      failed.current = false;
       setLoadErr(false);
       setNow(Date.now());
     } catch {
-      setLoadErr((was) => {
-        if (!was) announce("リソースの値を取得できませんでした");
-        return true;
-      });
+      if (!failed.current) announce("リソースの値を取得できませんでした");
+      failed.current = true;
+      setLoadErr(true);
     } finally {
       inFlight.current = false;
     }
@@ -234,7 +244,8 @@ export function ResourcesView() {
     const t = setTimeout(() => void load(), 0);
     return () => clearTimeout(t);
   }, [load]);
-  usePolling(data !== null && !loadErr, () => void load());
+  // 取得に失敗しても定期取得は続ける（backend の再起動などから自動で回復する）
+  usePolling(data !== null || loadErr, () => void load());
 
   const head = (
     <PageHeading
@@ -248,7 +259,7 @@ export function ResourcesView() {
     </div>
   );
 
-  if (loadErr) {
+  if (loadErr && data === null) {
     return (
       <>
         {head}
@@ -289,11 +300,40 @@ export function ResourcesView() {
   const grouped = sort === "app";
   const groups = grouped ? groupByApp(list) : [{ app_id: "", app_name: "", services: list }];
   const waitingAll = c.last_run_at === null;
+  const collectFailing =
+    c.last_error_at !== null &&
+    (c.last_run_at === null || new Date(c.last_error_at) > new Date(c.last_run_at));
 
   return (
     <>
       {head}
       {liveRegion}
+      {loadErr && (
+        <div
+          role="alert"
+          className="border-destructive/60 mb-4 flex flex-wrap items-center gap-3 border border-dashed p-3 text-sm"
+        >
+          <span>
+            リソースの値を取得できません(GET /api/resources
+            が失敗しました)。最後に取得した値を表示しています。
+          </span>
+          <Button variant="destructive" className={GO} onClick={() => void load()}>
+            再試行
+          </Button>
+        </div>
+      )}
+      {collectFailing && (
+        <p
+          role="status"
+          className="mb-4 flex items-start gap-1.5 border border-amber-400/60 p-3 text-sm text-amber-300"
+        >
+          <TriangleAlert size={14} aria-hidden="true" className="mt-0.5 shrink-0" />
+          <span>
+            CPU・メモリの収集に失敗しています(最終失敗 {absTime(c.last_error_at!)})。thoth
+            のサーバーログを確認してください。
+          </span>
+        </p>
+      )}
       <section aria-label="リソースの概要" className="mb-6 flex flex-col gap-3">
         <ul className="grid grid-cols-2 gap-3 md:grid-cols-3">
           <Tile

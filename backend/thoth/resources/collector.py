@@ -170,12 +170,17 @@ class ResourceCollector:
         self._sampler = TreeSampler()
         self._next_purge = 0.0
         self._task: asyncio.Task | None = None
+        self._stopping = False
         self.last_run: CollectorRun | None = None
+        self.last_error_at: datetime | None = None  # collect() が例外で失敗した最後の時刻
+        self.unreadable: set[tuple[str, str]] = set()  # 稼働中だが本体を読めなかったサービス
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
+        # スレッドで実行中の collect() は取り消せないので、以降の保存をしないよう印を付ける
+        self._stopping = True
         if self._task is None:
             return
         self._task.cancel()
@@ -192,6 +197,7 @@ class ResourceCollector:
             except asyncio.CancelledError:
                 raise
             except Exception:  # 1 回の失敗でループを止めない
+                self.last_error_at = datetime.now(UTC)
                 logger.exception("CPU・メモリ収集のループで想定外のエラー")
             await asyncio.sleep(self.interval)
 
@@ -222,16 +228,22 @@ class ResourceCollector:
         self._sampler.forget({k for k, _ in targets})
 
         rows: list[ResourceSample] = []
+        unreadable: set[tuple[str, str]] = set()
         if targets:
+            # 時刻は親子表を作る前に取る（その後に生まれた子を「前回以降に生まれた」と数えるため）
+            mono = time.monotonic()
+            wall = time.time()
             children = children_map()
             at = datetime.now(UTC)
             for key, pid in targets:
                 try:
-                    u = self._sampler.sample(key, pid, children)
+                    u = self._sampler.sample(key, pid, children, monotonic=mono, wall=wall)
                 except Exception:
                     logger.exception("CPU・メモリの取得に失敗: %s/%s", *key)
+                    unreadable.add(key)
                     continue
                 if u is None:
+                    unreadable.add(key)
                     continue
                 rows.append(
                     ResourceSample(
@@ -244,7 +256,8 @@ class ResourceCollector:
                         sampled_at=at,
                     )
                 )
-        if rows:
+        self.unreadable = unreadable
+        if rows and not self._stopping:
             with Session(self._engine) as s:
                 s.add_all(rows)
                 s.commit()

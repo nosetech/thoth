@@ -1,6 +1,6 @@
 /** CPU・メモリ（#18）の現在値画面のロジック。データは GET /api/resources。 */
 
-export type ResourceState = "ok" | "pending" | "stopped";
+export type ResourceState = "ok" | "pending" | "unavailable" | "stopped";
 
 export type ServiceResource = {
   app_id: string;
@@ -21,6 +21,7 @@ export type Resources = {
     retention_days: number;
     last_run_at: string | null;
     last_duration_ms: number | null;
+    last_error_at: string | null;
   };
   services: ServiceResource[];
 };

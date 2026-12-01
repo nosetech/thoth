@@ -33,6 +33,7 @@ class CollectorOut(BaseModel):
     retention_days: int
     last_run_at: datetime | None
     last_duration_ms: float | None
+    last_error_at: datetime | None
 
 
 class ServiceResourceOut(BaseModel):
@@ -40,8 +41,9 @@ class ServiceResourceOut(BaseModel):
     app_name: str
     service_id: str
     service_name: str
-    # ok: 値あり / pending: 稼働中だが今回の起動後の値がまだ無い / stopped: 停止中
-    state: Literal["ok", "pending", "stopped"]
+    # ok: 値あり / pending: 稼働中だが今回の起動後の値がまだ無い /
+    # unavailable: 稼働中だが直近の収集でプロセスを読めなかった（権限など）/ stopped: 停止中
+    state: Literal["ok", "pending", "unavailable", "stopped"]
     pid: int | None = None
     cpu_percent: float | None = None
     rss_bytes: int | None = None
@@ -99,7 +101,8 @@ def current(
                 continue
             row = _latest(engine, app.id, svc.id)
             if row is None or row.pid != st.pid or now - row.sampled_at > stale:
-                out.append(ServiceResourceOut(**names, state="pending", pid=st.pid))
+                state = "unavailable" if (app.id, svc.id) in collector.unreadable else "pending"
+                out.append(ServiceResourceOut(**names, state=state, pid=st.pid))
                 continue
             out.append(
                 ServiceResourceOut(
@@ -119,6 +122,7 @@ def current(
             retention_days=collector.retention_days,
             last_run_at=run.finished_at if run else None,
             last_duration_ms=run.duration_ms if run else None,
+            last_error_at=collector.last_error_at,
         ),
         services=out,
     )
