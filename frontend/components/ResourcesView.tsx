@@ -127,7 +127,9 @@ function CpuValue({ s, scale }: { s: ServiceResource; scale: Scale }) {
         ratio={ratio(s.cpu_percent, scale.cpuMax)}
         mark={100 / scale.cpuMax}
         hot={hot}
-        label={`CPU 使用率 ${formatCpu(s.cpu_percent)}(1 コア = 100%)`}
+        label={`CPU 使用率 ${formatCpu(s.cpu_percent)}(1 コア = 100%${
+          hot ? `、約 ${(s.cpu_percent / 100).toFixed(1)} コア` : ""
+        })`}
       />
     </span>
   );
@@ -447,6 +449,10 @@ export function ResourcesView() {
             </SwitchRoot>
             <span className="text-foreground/70 text-xs">{list.length} サービス表示</span>
           </div>
+          <p className="text-foreground/60 text-xs">
+            棒の長さは、表示中のサービスの最大値に対する割合です(システム全体に対する割合ではありません)。CPU
+            は 100%(1 コア)を下限にし、目盛り線が 1 コアの位置です。
+          </p>
 
           {list.length === 0 ? (
             <p className="text-foreground/70 text-sm">

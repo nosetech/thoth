@@ -75,7 +75,7 @@ export function Meter({
       <span
         aria-hidden="true"
         className={twMerge(
-          "absolute inset-y-0 left-0 transition-[width] duration-500",
+          "absolute inset-y-0 left-0 transition-[width] duration-500 motion-reduce:transition-none",
           hot ? "bg-amber-400/80" : "bg-primary/80",
         )}
         style={{ width: `${pct}%` }}
