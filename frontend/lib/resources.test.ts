@@ -6,8 +6,10 @@ import {
   formatBytes,
   groupByApp,
   intervalLabel,
+  meterScale,
   nextCollectAt,
   procLabel,
+  ratio,
   totals,
   type ServiceResource,
 } from "./resources.ts";
@@ -93,4 +95,13 @@ test("groupByApp keeps order", () => {
       ["c", ["job"]],
     ],
   );
+});
+
+test("meterScale uses shown max with a 100% floor for CPU", () => {
+  assert.deepEqual(meterScale(LIST), { cpuMax: 150, memMax: 300 });
+  assert.deepEqual(meterScale([svc("a", "x", "ok", 5, 10)]), { cpuMax: 100, memMax: 10 });
+  assert.deepEqual(meterScale([svc("a", "x", "stopped")]), { cpuMax: 100, memMax: 0 });
+  assert.equal(ratio(50, 100), 0.5);
+  assert.equal(ratio(150, 100), 1);
+  assert.equal(ratio(1, 0), 0);
 });

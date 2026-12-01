@@ -43,3 +43,50 @@ export function Badge({
     </span>
   );
 }
+
+/**
+ * 横棒メーター（cosmic-ui に該当部品が無いため、Badge と同じく Tailwind のユーティリティだけで作る小部品）。
+ * 値は `label`（読み上げ用の数値テキスト）で伝え、棒自体は装飾として扱う。
+ * `mark` は目盛り線の位置（0〜1）。`hot` は上限超え（CPU の 1 コア超えなど）の強調。
+ */
+export function Meter({
+  ratio,
+  label,
+  mark,
+  hot,
+  className,
+}: {
+  ratio: number;
+  label: string;
+  mark?: number;
+  hot?: boolean;
+  className?: string;
+}) {
+  const pct = Math.min(100, Math.max(0, ratio * 100));
+  return (
+    <span
+      role="img"
+      aria-label={label}
+      className={twMerge(
+        "border-primary/30 bg-primary/5 relative block h-1.5 w-full max-w-32 border",
+        className,
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={twMerge(
+          "absolute inset-y-0 left-0 transition-[width] duration-500",
+          hot ? "bg-amber-400/80" : "bg-primary/80",
+        )}
+        style={{ width: `${pct}%` }}
+      />
+      {mark !== undefined && mark > 0 && mark < 1 && (
+        <span
+          aria-hidden="true"
+          className="bg-foreground/60 absolute -inset-y-0.5 w-px"
+          style={{ left: `${mark * 100}%` }}
+        />
+      )}
+    </span>
+  );
+}

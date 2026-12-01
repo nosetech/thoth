@@ -16,7 +16,7 @@ import {
   Square,
   TriangleAlert,
 } from "lucide-react";
-import { Badge } from "@/components/apps/parts";
+import { Badge, Meter } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
 import { usePolling } from "@/components/shell/usePolling";
 import { EmptyState, ErrorState } from "@/components/states";
@@ -47,8 +47,10 @@ import {
   formatCpu,
   groupByApp,
   intervalLabel,
+  meterScale,
   nextCollectAt,
   procLabel,
+  ratio,
   totals,
   type Resources,
   type ServiceResource,
@@ -100,7 +102,9 @@ function reason(s: ServiceResource, next: number | null): string | null {
   return null;
 }
 
-function CpuValue({ s }: { s: ServiceResource }) {
+type Scale = { cpuMax: number; memMax: number };
+
+function CpuValue({ s, scale }: { s: ServiceResource; scale: Scale }) {
   if (s.state !== "ok") return NONE;
   if (s.cpu_percent === null)
     return (
@@ -110,23 +114,36 @@ function CpuValue({ s }: { s: ServiceResource }) {
     );
   const hot = s.cpu_percent > 100;
   return (
-    <span
-      className={`font-mono tabular-nums ${hot ? "text-amber-300" : ""}`}
-      aria-label={`CPU 使用率 ${formatCpu(s.cpu_percent)}(1 コア = 100%)`}
-    >
-      {formatCpu(s.cpu_percent)}
-      {hot && (
-        <span className="text-foreground/70 ms-1 text-xs">
-          (約 {(s.cpu_percent / 100).toFixed(1)} コア)
-        </span>
-      )}
+    <span className="flex flex-col gap-1">
+      <span className={`font-mono tabular-nums ${hot ? "text-amber-300" : ""}`} aria-hidden="true">
+        {formatCpu(s.cpu_percent)}
+        {hot && (
+          <span className="text-foreground/70 ms-1 text-xs">
+            (約 {(s.cpu_percent / 100).toFixed(1)} コア)
+          </span>
+        )}
+      </span>
+      <Meter
+        ratio={ratio(s.cpu_percent, scale.cpuMax)}
+        mark={100 / scale.cpuMax}
+        hot={hot}
+        label={`CPU 使用率 ${formatCpu(s.cpu_percent)}(1 コア = 100%)`}
+      />
     </span>
   );
 }
 
-const MemValue = ({ s }: { s: ServiceResource }) =>
+const MemValue = ({ s, scale }: { s: ServiceResource; scale: Scale }) =>
   s.state === "ok" && s.rss_bytes !== null ? (
-    <span className="font-mono tabular-nums">{formatBytes(s.rss_bytes)}</span>
+    <span className="flex flex-col gap-1">
+      <span className="font-mono tabular-nums" aria-hidden="true">
+        {formatBytes(s.rss_bytes)}
+      </span>
+      <Meter
+        ratio={ratio(s.rss_bytes, scale.memMax)}
+        label={`メモリ ${formatBytes(s.rss_bytes)}(表示中の最大 ${formatBytes(scale.memMax)} に対する割合)`}
+      />
+    </span>
   ) : (
     NONE
   );
@@ -294,6 +311,7 @@ export function ResourcesView() {
 
   const c = data.collector;
   const t = totals(data.services);
+  const scale = meterScale(data.services);
   const running = data.services.filter((s) => s.state !== "stopped").length;
   const next = nextCollectAt(c);
   const list = arrange(data.services, sort, showStopped);
@@ -492,10 +510,10 @@ export function ResourcesView() {
                             ) : (
                               <>
                                 <TableCell className="px-3 py-2 whitespace-nowrap">
-                                  <CpuValue s={s} />
+                                  <CpuValue s={s} scale={scale} />
                                 </TableCell>
                                 <TableCell className="px-3 py-2 whitespace-nowrap">
-                                  <MemValue s={s} />
+                                  <MemValue s={s} scale={scale} />
                                 </TableCell>
                                 <TableCell className="px-3 py-2 whitespace-nowrap">
                                   <Procs s={s} />
@@ -550,13 +568,13 @@ export function ResourcesView() {
                                 <div>
                                   <dt className="text-foreground/60 text-xs">CPU</dt>
                                   <dd>
-                                    <CpuValue s={s} />
+                                    <CpuValue s={s} scale={scale} />
                                   </dd>
                                 </div>
                                 <div>
                                   <dt className="text-foreground/60 text-xs">メモリ</dt>
                                   <dd>
-                                    <MemValue s={s} />
+                                    <MemValue s={s} scale={scale} />
                                   </dd>
                                 </div>
                                 <div>

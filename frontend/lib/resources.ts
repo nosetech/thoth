@@ -60,6 +60,26 @@ export function nextCollectAt(c: Resources["collector"]): number | null {
   return c.last_run_at ? new Date(c.last_run_at).getTime() + c.interval * 1000 : null;
 }
 
+/**
+ * メーターの基準（表示中の最大値。システム全体に対する割合ではない）。
+ * CPU は 1 コア（100%）を下限にし、1 コア超えが分かるよう 100% の位置に目盛りを置く。
+ */
+export function meterScale(list: ServiceResource[]): { cpuMax: number; memMax: number } {
+  let cpuMax = 100;
+  let memMax = 0;
+  for (const s of list) {
+    if (s.state !== "ok") continue;
+    if (s.cpu_percent !== null) cpuMax = Math.max(cpuMax, s.cpu_percent);
+    if (s.rss_bytes !== null) memMax = Math.max(memMax, s.rss_bytes);
+  }
+  return { cpuMax, memMax };
+}
+
+/** メーターの割合（0〜1）。基準が 0 以下なら 0。 */
+export function ratio(value: number, max: number): number {
+  return max > 0 ? Math.min(1, Math.max(0, value / max)) : 0;
+}
+
 /** 値のあるサービスの合計。CPU は値（初回は null）が 1 つも無ければ null。 */
 export function totals(list: ServiceResource[]): {
   monitored: number;
