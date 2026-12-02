@@ -163,8 +163,13 @@ def build_series(
                 if r.bucket_start < since:
                     continue
                 buckets.setdefault(ts - ts % grain, Cell()).add(_rollup_cell(r))
+            # 生データを読んだ後に間引きが走ると、同じ区間が生データと集約の両方に入りうるので、
+            # 集約済みの 5 分バケットの生データは数えない（間引きは 5 分バケット単位で移す）
+            done = {int(r.bucket_start.timestamp()) for r in rolls}
             for r in raws:
                 ts = int(r.sampled_at.timestamp())
+                if ts - ts % BUCKET_SECONDS in done:
+                    continue
                 buckets.setdefault(ts - ts % grain, Cell()).add(_sample_cell(r))
             for ts in sorted(buckets):
                 points.append(_point(datetime.fromtimestamp(ts, UTC), buckets[ts]))

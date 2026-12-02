@@ -303,3 +303,24 @@ def test_series_periods_and_gaps(tmp_path, engine):  # noqa: F811
         assert c.get("/api/resources/demo/nope/series").status_code == 404
     finally:
         fastapi_app.dependency_overrides.clear()
+
+
+def test_downsample_merges_into_existing_rollup_and_series_dedupes(engine):  # noqa: F811
+    from thoth.db.models import ResourceRollup
+    from thoth.resources.downsample import downsample, floor_bucket
+    from thoth.resources.series import build_series
+
+    now = datetime.now(UTC)
+    start = floor_bucket(now - timedelta(hours=30))
+    _add_samples(engine, start, 5, 30, cpu=10.0)  # 同じバケットの前半
+    assert downsample(engine, 24, now) == 5
+    _add_samples(engine, start + timedelta(seconds=150), 5, 30, cpu=20.0)  # 後半（足し込み）
+    assert downsample(engine, 24, now) == 5
+    with Session(engine) as ses:
+        rolls = ses.scalars(select(ResourceRollup)).all()
+    assert len(rolls) == 1 and rolls[0].samples == 10 and rolls[0].cpu_samples == 8
+
+    # 間引きと重なって同じバケットが生データにも残っていても二重に数えない
+    _add_samples(engine, start, 3, 30)
+    s = build_series(engine, "demo", "web", "7d", now)
+    assert s["stats"]["samples"] == 10
