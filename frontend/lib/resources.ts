@@ -137,3 +137,123 @@ export function groupByApp(
   }
   return out;
 }
+
+// ---- 時系列グラフ（#19）。データは GET /api/resources/{app}/{svc}/series ----
+
+export type Period = "1h" | "6h" | "24h" | "7d";
+
+export const PERIODS: { value: Period; label: string }[] = [
+  { value: "1h", label: "1 時間" },
+  { value: "6h", label: "6 時間" },
+  { value: "24h", label: "24 時間" },
+  { value: "7d", label: "7 日" },
+];
+
+export type SeriesPoint = {
+  at: string;
+  cpu_avg: number | null;
+  cpu_min: number | null;
+  cpu_max: number | null;
+  rss_avg: number;
+  rss_min: number;
+  rss_max: number;
+  num_procs: number;
+};
+
+export type Stat = { avg: number | null; min: number | null; max: number | null };
+
+export type Series = {
+  app_id: string;
+  service_id: string;
+  range: Period;
+  since: string;
+  until: string;
+  resolution_seconds: number;
+  aggregated: boolean;
+  retention_days: number;
+  points: SeriesPoint[];
+  stats: { samples: number; cpu: Stat; rss: Stat };
+};
+
+/** 点の間隔の注記（「30 秒ごと」「5 分平均」「1 時間平均」）。 */
+export function resolutionLabel(sec: number, aggregated: boolean): string {
+  if (!aggregated) return intervalLabel(sec);
+  return sec % 3600 === 0 ? `${sec / 3600} 時間平均` : `${Math.round(sec / 60)} 分平均`;
+}
+
+/** 点の間隔の何倍離れたら「データなし」として線を繋がないか。 */
+export const GAP_FACTOR = 2.5;
+
+/** 時系列のグラフ用の点。値が無い区間（欠落）は y を null にして線を切る。 */
+export type ChartPoint = { x: number; y: number | null };
+
+/** 点を x（ミリ秒）順に並べ、間隔が resolution の GAP_FACTOR 倍を超える所に null を挟む。 */
+export function withGaps(
+  points: SeriesPoint[],
+  resolutionSec: number,
+  pick: (p: SeriesPoint) => number | null,
+): ChartPoint[] {
+  const out: ChartPoint[] = [];
+  let prev: number | null = null;
+  for (const p of points) {
+    const x = new Date(p.at).getTime();
+    if (prev !== null && x - prev > resolutionSec * 1000 * GAP_FACTOR) {
+      out.push({ x: prev + resolutionSec * 1000, y: null });
+    }
+    out.push({ x, y: pick(p) });
+    prev = x;
+  }
+  return out;
+}
+
+/** 期間の長さ（ミリ秒）。 */
+export const PERIOD_MS: Record<Period, number> = {
+  "1h": 3600_000,
+  "6h": 6 * 3600_000,
+  "24h": 24 * 3600_000,
+  "7d": 7 * 24 * 3600_000,
+};
+
+/**
+ * 「データなし」の区間（ミリ秒の [from, to)）。点の間隔が resolution の GAP_FACTOR 倍を超える所に加え、
+ * 期間の先頭・末尾（サービスの停止中・thoth の停止中など、値が無い時間帯）も含める。
+ * 点が 1 つも無ければ空（画面側の「記録がありません」で扱う）。
+ */
+export function gapRanges(
+  points: SeriesPoint[],
+  resolutionSec: number,
+  sinceMs: number,
+  untilMs: number,
+): [number, number][] {
+  if (points.length === 0) return [];
+  const limit = resolutionSec * 1000 * GAP_FACTOR;
+  const out: [number, number][] = [];
+  const xs = points.map((p) => new Date(p.at).getTime());
+  if (xs[0] - sinceMs > limit) out.push([sinceMs, xs[0]]);
+  for (let i = 1; i < xs.length; i++) {
+    if (xs[i] - xs[i - 1] > limit) out.push([xs[i - 1] + resolutionSec * 1000, xs[i]]);
+  }
+  const last = xs[xs.length - 1];
+  if (untilMs - last > limit) out.push([last + resolutionSec * 1000, untilMs]);
+  return out;
+}
+
+/** 時間軸の目盛り（ローカル時刻の区切り。期間が長いほど粗くする）。 */
+export function xTicks(fromMs: number, toMs: number, tzOffsetMin: number): number[] {
+  const span = toMs - fromMs;
+  const H = 3600_000;
+  const step = span <= H ? 15 * 60_000 : span <= 6 * H ? H : span <= 24 * H ? 4 * H : 24 * H;
+  const tz = tzOffsetMin * 60_000;
+  const out: number[] = [];
+  for (let t = Math.ceil((fromMs - tz) / step) * step + tz; t <= toMs; t += step) out.push(t);
+  return out;
+}
+
+/** 目盛りの表記。1 日を超える期間は「月/日」、以内は「時:分」。 */
+export function tickLabel(ms: number, spanMs: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return spanMs > 24 * 3600_000
+    ? `${d.getMonth() + 1}/${d.getDate()}`
+    : `${p(d.getHours())}:${p(d.getMinutes())}`;
+}

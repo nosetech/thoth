@@ -105,7 +105,11 @@ def _point(at: datetime, c: Cell) -> dict:
 
 def _stat(values_avg: tuple[float, int], lo: float | None, hi: float | None) -> dict:
     total, n = values_avg
-    return {"avg": round(total / n, 1) if n else None, "min": lo, "max": hi}
+    return {
+        "avg": round(total / n, 1) if n else None,
+        "min": None if lo is None else round(lo, 1),
+        "max": None if hi is None else round(hi, 1),
+    }
 
 
 def build_series(
