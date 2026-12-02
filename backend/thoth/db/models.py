@@ -225,3 +225,36 @@ class ResourceRollup(Base):
     rss_min: Mapped[int] = mapped_column(Integer, nullable=False)
     rss_max: Mapped[int] = mapped_column(Integer, nullable=False)
     procs_max: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class AiAnalysis(Base):
+    """検知結果（ErrorEvent）1 件に対する AI 分析のジョブと結果（#20）。
+
+    status: pending / running / succeeded / failed。causes・suggestions・sensitive は JSON 文字列。
+    app_id などは検知時点の値を残す（検知結果が保持期間で消えても履歴を表示できるように）。
+    """
+
+    __tablename__ = "ai_analysis"
+    __table_args__ = (
+        Index("ix_ai_analysis_created", "created_at"),
+        Index("ix_ai_analysis_event", "event_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    app_id: Mapped[str] = mapped_column(String, nullable=False)
+    service_id: Mapped[str] = mapped_column(String, nullable=False)
+    rule_name: Mapped[str] = mapped_column(String, nullable=False)
+    severity: Mapped[str] = mapped_column(String, nullable=False)
+    file_name: Mapped[str] = mapped_column(String, nullable=False)
+    line: Mapped[str] = mapped_column(Text, nullable=False)
+    status: Mapped[str] = mapped_column(String, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    finished_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    causes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    suggestions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sensitive: Mapped[str | None] = mapped_column(Text, nullable=True)
+    failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
+    failure_message: Mapped[str | None] = mapped_column(Text, nullable=True)

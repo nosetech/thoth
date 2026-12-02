@@ -342,6 +342,12 @@ def test_lifespan_starts_with_or_without_webhook(engine, tmp_path, monkeypatch, 
     monkeypatch.setattr(main, "get_registry_holder", lambda: holder)
     monkeypatch.setattr(main, "get_process_manager", lambda: ProcessManager(engine, tmp_path))
     monkeypatch.setattr(main.slack, "load_webhook_url", lambda: url)
+    from thoth.ai.analyzer import AiAnalyzer
+    from thoth.ai.provider import ClaudeCodeProvider
+    from thoth.config import AiConfig
+
+    analyzer = AiAnalyzer(engine, holder, ClaudeCodeProvider(), AiConfig())
+    monkeypatch.setattr(main, "get_ai_analyzer", lambda: analyzer)
     started = []
     monkeypatch.setattr(main.Notifier, "start", lambda self: started.append(self))
 

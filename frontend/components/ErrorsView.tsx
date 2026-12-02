@@ -17,6 +17,8 @@ import {
   Unplug,
   X,
 } from "lucide-react";
+import { Activity } from "lucide-react";
+import { AiBadge, AiHistory, AiSheet, SecretBadge, SecretBanner } from "@/components/ErrorsAi";
 import { ConfirmDialog, type ConfirmCfg } from "@/components/apps/ConfirmDialog";
 import { Badge, Spinner, type Tone } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
@@ -34,6 +36,7 @@ import {
 } from "@/components/ui/radio-group";
 import { SwitchControl, SwitchLabel, SwitchRoot } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api";
+import { hasSecrets, latestByEvent, secretCount, type Analysis, type AnalysisList } from "@/lib/ai";
 import {
   EMPTY_FILTER,
   absTime,
@@ -76,11 +79,17 @@ function DetRow({
   now,
   busy,
   onAck,
+  job,
+  onAnalyze,
+  onOpenJob,
 }: {
   e: ErrorEvent;
   now: number;
   busy: boolean;
   onAck: (ids: number[]) => void;
+  job: Analysis | undefined;
+  onAnalyze: (e: ErrorEvent) => void;
+  onOpenJob: (id: number) => void;
 }) {
   const [open, setOpen] = useState(false);
   const [long, setLong] = useState(false);
@@ -164,6 +173,30 @@ function DetRow({
           <ScrollText size={14} aria-hidden="true" />
           ログで確認
         </Link>
+        {job && <AiBadge a={job} now={now} />}
+        {job && hasSecrets(job) && <SecretBadge n={secretCount(job)} />}
+        {job ? (
+          <Button
+            type="button"
+            className={SMALL}
+            onClick={() => onOpenJob(job.id)}
+            aria-label={`${where} の AI 分析(${job.status})の結果を見る`}
+          >
+            <Activity size={14} aria-hidden="true" />
+            <span className="ms-1.5">結果を見る</span>
+          </Button>
+        ) : (
+          <Button
+            type="button"
+            className={SMALL}
+            disabled={busy}
+            onClick={() => onAnalyze(e)}
+            aria-label={`${where} の検知(${absTime(e.detected_at)})を AI で分析`}
+          >
+            <Activity size={14} aria-hidden="true" />
+            <span className="ms-1.5">AI で分析</span>
+          </Button>
+        )}
         {!e.acknowledged_at && (
           <Button
             type="button"
@@ -346,7 +379,7 @@ function Skeleton() {
   );
 }
 
-type Tab = "detections" | "rules";
+type Tab = "detections" | "ai" | "rules";
 
 export function ErrorsView() {
   const [filter, setFilter] = useState<ErrorFilter>(EMPTY_FILTER);
@@ -361,6 +394,12 @@ export function ErrorsView() {
   const [confirm, setConfirm] = useState<ConfirmCfg | null>(null);
   const [live, setLive] = useState("");
   const [now, setNow] = useState(0);
+  const [ai, setAi] = useState<AnalysisList | null>(null);
+  const [aiErr, setAiErr] = useState(false);
+  const [openJob, setOpenJob] = useState<number | null>(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiActionErr, setAiActionErr] = useState(false);
+  const prevSt = useRef<Map<number, string> | null>(null);
   const epoch = useRef(0);
   const inFlight = useRef(false);
 
@@ -413,6 +452,56 @@ export function ErrorsView() {
     const t = setTimeout(() => void load(true), 0);
     return () => clearTimeout(t);
   }, [load]);
+  const loadAi = useCallback(async () => {
+    try {
+      const d = await apiFetch<AnalysisList>("/api/ai/analyses", { query: { limit: 200 } });
+      setAi(d);
+      setAiErr(false);
+      setNow(Date.now());
+    } catch {
+      setAiErr(true);
+    }
+  }, []);
+  useEffect(() => {
+    const t = setTimeout(() => void loadAi(), 0);
+    return () => clearTimeout(t);
+  }, [loadAi]);
+  usePolling(true, () => void loadAi());
+
+  // 分析の完了・失敗を 1 回だけ読み上げる（初回の取得では読み上げない）
+  useEffect(() => {
+    if (!ai) return;
+    const cur = new Map(ai.analyses.map((a) => [a.id, a.status]));
+    const prev = prevSt.current;
+    prevSt.current = cur;
+    if (!prev) return;
+    for (const a of ai.analyses) {
+      const p = prev.get(a.id);
+      if (p && p !== a.status && (a.status === "succeeded" || a.status === "failed")) {
+        announce(
+          `${a.app_name} / ${a.service_name} の AI 分析が${a.status === "succeeded" ? "完了しました" : "失敗しました"}${hasSecrets(a) ? "。機密情報らしき文字列が検出されました" : ""}`,
+        );
+      }
+    }
+  }, [ai, announce]);
+
+  const analyze = useCallback(
+    async (eventId: number) => {
+      setAiBusy(true);
+      setAiActionErr(false);
+      try {
+        const a = await apiFetch<Analysis>("/api/ai/analyses", { body: { event_id: eventId } });
+        setOpenJob(a.id);
+        await loadAi();
+      } catch {
+        setAiActionErr(true);
+      } finally {
+        setAiBusy(false);
+      }
+    },
+    [loadAi],
+  );
+
   useEffect(() => {
     const t = setTimeout(() => void loadRules(), 0);
     return () => clearTimeout(t);
@@ -437,6 +526,9 @@ export function ErrorsView() {
     prevPending.current = pending;
   }, [pending, shown.length, events, announce]);
 
+  const aiList = useMemo(() => ai?.analyses ?? null, [ai]);
+  const latest = useMemo(() => latestByEvent(aiList ?? []), [aiList]);
+  const opened = aiList?.find((a) => a.id === openJob) ?? null;
   const shownUnack = shown.filter((e) => !e.acknowledged_at);
   const summary = data?.summary;
   const perApp = summary ? unackByApp(summary) : [];
@@ -517,7 +609,9 @@ export function ErrorsView() {
 
   const onTabKey = (e: React.KeyboardEvent) => {
     if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-    const n: Tab = tab === "detections" ? "rules" : "detections";
+    const order: Tab[] = ["detections", "ai", "rules"];
+    const i = order.indexOf(tab);
+    const n = order[(i + (e.key === "ArrowRight" ? 1 : order.length - 1)) % order.length];
     setTab(n);
     setTimeout(() => document.getElementById(`tab-${n}`)?.focus(), 0);
   };
@@ -563,6 +657,17 @@ export function ErrorsView() {
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {live}
       </div>
+
+      {aiList && (
+        <SecretBanner
+          jobs={aiList}
+          slackEnabled={ai?.slack_enabled ?? false}
+          onOpen={(id) => {
+            setTab("ai");
+            setOpenJob(id);
+          }}
+        />
+      )}
 
       <section aria-label="検知の概要" className="mb-6 flex flex-col gap-3">
         <ul className="grid grid-cols-2 gap-3 md:grid-cols-3">
@@ -668,10 +773,34 @@ export function ErrorsView() {
             )}
           </>,
         )}
+        {tabBtn(
+          "ai",
+          <>
+            AI 分析
+            {ai && ai.summary.sensitive > 0 && (
+              <span
+                className="bg-destructive text-destructive-foreground ms-2 px-1.5 text-xs"
+                aria-label={`機密情報の検出 ${ai.summary.sensitive} 件`}
+              >
+                {ai.summary.sensitive}
+              </span>
+            )}
+          </>,
+        )}
         {tabBtn("rules", "ルール")}
       </div>
 
-      {tab === "rules" ? (
+      {tab === "ai" ? (
+        <div id="panel-ai" role="tabpanel" aria-labelledby="tab-ai">
+          <AiHistory
+            jobs={aiList}
+            now={now}
+            err={aiErr}
+            onRetry={() => void loadAi()}
+            onOpen={setOpenJob}
+          />
+        </div>
+      ) : tab === "rules" ? (
         <div id="panel-rules" role="tabpanel" aria-labelledby="tab-rules">
           {rules ? (
             <RulesPanel rules={rules} />
@@ -768,6 +897,15 @@ export function ErrorsView() {
             </div>
           </section>
 
+          {aiActionErr && (
+            <div
+              role="alert"
+              className="border-destructive/60 bg-destructive/10 flex items-center gap-3 border p-3 text-sm"
+            >
+              <TriangleAlert size={18} aria-hidden="true" />
+              AI 分析を開始できませんでした。時間をおいて再試行してください。
+            </div>
+          )}
           {ackErr && (
             <div
               role="alert"
@@ -834,13 +972,31 @@ export function ErrorsView() {
                 className={`${CARD} flex flex-col divide-y divide-primary/20 py-1`}
               >
                 {shown.map((e) => (
-                  <DetRow key={e.id} e={e} now={now} busy={busy} onAck={(ids) => void ack(ids)} />
+                  <DetRow
+                    key={e.id}
+                    e={e}
+                    now={now}
+                    busy={busy}
+                    onAck={(ids) => void ack(ids)}
+                    job={latest.get(e.id)}
+                    onAnalyze={(ev) => void analyze(ev.id)}
+                    onOpenJob={setOpenJob}
+                  />
                 ))}
               </ul>
             </>
           )}
         </div>
       )}
+      <AiSheet
+        job={opened}
+        jobs={aiList ?? []}
+        now={now}
+        slackEnabled={ai?.slack_enabled ?? false}
+        busy={aiBusy}
+        onClose={() => setOpenJob(null)}
+        onReanalyze={(a) => void analyze(a.event_id)}
+      />
       <ConfirmDialog cfg={confirm} onClose={() => setConfirm(null)} />
     </>
   );

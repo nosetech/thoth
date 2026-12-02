@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   CircleDashed,
+  Lock,
   RefreshCw,
   Square,
   TriangleAlert,
@@ -132,6 +133,13 @@ function MiniStrip({ hist }: { hist: HealthSample[] | undefined }) {
 }
 
 function AttentionBadge({ it }: { it: AttentionItem }) {
+  if (it.kind === "secret" && it.secret)
+    return (
+      <Badge tone="danger">
+        <Lock size={12} aria-hidden="true" />
+        <span>機密情報 {it.secret.count} 件</span>
+      </Badge>
+    );
   if (it.kind === "log-errors" && it.errors)
     return (
       <SevBadge s={it.errors.severity}>
@@ -307,6 +315,8 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
     jobsErr: d.jobsErr,
     errors: d.errors,
     errorsErr: d.errorsErr,
+    secrets: d.secrets,
+    secretsErr: d.secretsErr,
   };
   const att = buildAttention(apps, src);
   const { rows, counts: hc } = healthRows(apps, d.health);
@@ -320,6 +330,7 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
     d.restartErr && "自動再起動",
     d.jobsErr && "定期ジョブ",
     d.errorsErr && "ログ検知",
+    d.secretsErr && "機密情報の検出",
   ].filter(Boolean);
   const retry = () => void d.refresh();
 
@@ -421,9 +432,9 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
                     </div>
                     <GoButton
                       href={attentionHref(it)}
-                      label={`${it.appName} / ${it.serviceName} の${ATTENTION_LABEL[it.kind]}を ${it.errors ? "ERRORS" : "APPS"} で確認`}
+                      label={`${it.appName} / ${it.serviceName} の${ATTENTION_LABEL[it.kind]}を ${it.errors || it.secret ? "ERRORS" : "APPS"} で確認`}
                     >
-                      {it.errors ? "ERRORS で確認" : "APPS で確認"}
+                      {it.errors || it.secret ? "ERRORS で確認" : "APPS で確認"}
                     </GoButton>
                   </li>
                 ))}

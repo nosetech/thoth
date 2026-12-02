@@ -434,3 +434,36 @@ thoth が稼働中と把握している process サービスの CPU・メモリ�
 - アクセシビリティ: グラフはフォーカスでき、矢印・Home/End・PageUp/PageDown で時刻を移動してツールチップと読み上げ（`aria-live`）で値を確認できる。`aria-label` に平均・最大・最小とデータなしの箇所数を入れる。
 - 使用している cosmic-ui: `Chart`（`components/ui/chart.tsx`。Chart.js のラッパー。取り込み元 `rizznme/cosmic-ui` の `src/components/ui/chart.tsx` を #19 で追加。`chart.js` を依存に追加。**thoth 変更（最小限）**: `config` の変更をデータ・オプションに反映する（プラグインは初回のみ。Chart.js の `Config.plugins` は getter のみで差し替え不可なため、データなし帯の範囲は `options.plugins.thothGaps.ranges` 経由で更新する）、アンマウント時に破棄する、`onChart` でインスタンスを渡す）、`RadioGroup`、`Button`。
 - デザインとの差分: 「データなし」は斜線ではなく薄い背景（Chart.js のプラグイン）で描く。ホバーのツールチップは Chart.js 標準（CPU とメモリの縦線の同期はしない。キーボード操作では両方のグラフを同じ時刻にそろえる）。保持期間の注記は仮値ではなく実際の設定名（`raw_retention_hours`・`retention_days`）を示す。デザイン上の保持期間（生データ 2 時間・5 分平均 2 日・1 時間平均 30 日）と異なり、実装は 2 段階（生データ 24 時間 ＋ 5 分集約 7 日。7 日表示の 1 時間平均は読み出し時に 5 分集約から計算）。
+
+# AI ログ分析（#20）
+
+ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude -p`）に分析させ、要約・原因の推定・対処の提案と、機密情報らしき文字列の検出を保存・表示する（実装: `backend/thoth/ai/`、`backend/thoth/api/ai.py`、`frontend/components/ErrorsAi.tsx`）。デザインは `docs/design-prompt-ui-ai-analysis.md` の指示で追加したもの。
+
+## 方針
+- 各アプリのログには機密情報を含めない前提で、AI にはログをそのまま渡す。機密情報らしきものが含まれていたら「異常」として検出し、UI と Slack（#17）に通知する。
+- AI は `AIProvider`（`complete(prompt) -> str`）で抽象化し、実装は `ClaudeCodeProvider`（`claude -p --output-format json --tools "" --no-session-persistence`）。**組み込みツールをすべて無効**にし、環境変数は最小限（`PATH` / `HOME` など ＋ `ANTHROPIC_*` / `CLAUDE_*`。Slack の Webhook は渡さない）・作業ディレクトリは一時ディレクトリ・`--strict-mcp-config` とし（ログは信頼できない入力で、プロンプトインジェクションでファイル・コマンドを触らせない）、プロンプトは標準入力で渡す（argv・シェルに載せない）。
+
+## ジョブ
+- `ai_analysis`（マイグレーション 0009）: `status` = `pending` / `running` / `succeeded` / `failed`。`app_id` などは検知時点の値を残す。`causes` / `suggestions` / `sensitive` は JSON 文字列。
+- `AiAnalyzer`（lifespan の常駐ワーカー）が pending を 1 件ずつ実行する（subprocess は別スレッド）。同じ検知への二重投入は `submit` のロックで原子的に防ぐ（409）。thoth 停止時に実行中の CLI は止めない（最長 `ai.timeout` 秒で終わる）。再起動時に pending / running で残っていたジョブは `failed`（`interrupted`）にする。保持期間（`ai.retention_days`）を過ぎたものは 1 時間ごとに削除。
+- 検知行の前後（最大 `ai.context_lines` 行、前 75%・後ろ 25%。ファイルから 256KB まで）をプロンプトに埋め込み、JSON（summary / causes[text, confidence, evidence] / suggestions / sensitive）で返させる。ログが読めなければ検知行だけで分析する。
+- 失敗の種別（`failure_kind`）と理由（`failure_message`。機密情報らしき部分は伏せる）が残る: `usage_limit`（利用上限）/ `timeout` / `cli_error`（異常終了）/ `not_found`（claude コマンドなし）/ `bad_output`（出力を解釈できない）/ `interrupted`。
+
+## 機密情報の検出と通知
+- AI の検出に加え、**ルールベース**（`ai/sensitive.py`。API キー・トークン・パスワード・秘密鍵・Bearer・JWT・URL 内の認証情報など）でも前後のログを走査し、結果を統合する（AI の見落としを補う）。種別は `api_key` / `token` / `password` / `private_key` / `other`。
+- **AI（claude CLI）へはログをそのまま渡す**（issue の決定。機密情報を検出するために必要）。一方、thoth が**保存・表示・通知する値は常に伏せ字**（`●●●●`。先頭 2 文字だけ残す）: `ai_analysis.line`（検知行）も保存時に伏せ、AI の応答の抜粋も伏せ字処理を通す（伏せ字の無い抜粋は「抜粋は表示しません」にする）。なお既存の ERRORS 検知結果（#16）の行は元から生のまま（別 issue の範囲）。
+- 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。
+
+## 設定（`config.yaml` の `ai`）
+`command`（既定 `claude`）・`timeout`（300 秒）・`context_lines`（200）・`retention_days`（30）・`model`（省略可）。
+
+## API
+| メソッド・パス | 内容 |
+|---|---|
+| `POST /api/ai/analyses` | `{"event_id": n}` で分析ジョブを作る（202。CSRF 必須）。同じ検知に pending / running があれば 409、検知がなければ 404 |
+| `GET /api/ai/analyses` | ジョブ一覧（新しい順）。`status` / `sensitive_only` / `event_id` / `limit`。応答は `analyses` / `total` / `summary`（件数・実行中・失敗・機密情報あり）/ `slack_enabled` |
+| `GET /api/ai/analyses/{id}` | 1 件 |
+
+## UI
+- `/errors`: 検知結果の各行に「AI で分析」（分析済みの行は状態バッジと「結果を見る」）。結果は cosmic-ui の `Sheet`（右側）。「AI 分析」タブに履歴（状態・機密情報ありで絞り込み）。5 秒ポーリングで状態を更新（完了・失敗は 1 回だけ読み上げ）。
+- デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。

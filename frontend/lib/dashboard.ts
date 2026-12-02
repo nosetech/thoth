@@ -3,6 +3,7 @@ import { hkey, type HealthSample, type HealthState, type ServiceHealth } from ".
 import { rkey, type ServiceRestart } from "./restart.ts";
 import { isScheduledAbnormal, type ScheduledJob } from "./scheduled.ts";
 import { errorsHref, type ServiceErrorSummary } from "./errors.ts";
+import { hasSecrets, secretCount, secretKinds, type Analysis } from "./ai.ts";
 
 /** ダッシュボードが扱うアプリ（定義 + サービスの現在状態）。 */
 export type DashApp = { def: AppDef; statuses: ServiceStatus[] };
@@ -61,7 +62,13 @@ export function summarize(apps: DashApp[]): DashCounts {
 }
 
 export type AttentionKind =
-  "restart-gave-up" | "health" | "job-failed" | "job-overdue" | "retrying" | "log-errors";
+  | "restart-gave-up"
+  | "health"
+  | "job-failed"
+  | "job-overdue"
+  | "retrying"
+  | "log-errors"
+  | "secret";
 
 export type AttentionItem = {
   /** 一意なキー。 */
@@ -76,6 +83,8 @@ export type AttentionItem = {
   message: string;
   /** ログ検知の項目のみ: 未確認件数と、最新の検知の重要度・日時 */
   errors?: { count: number; severity: "error" | "warn"; latestAt: string };
+  /** 機密情報の検出の項目のみ: 件数 */
+  secret?: { count: number };
 };
 
 export const ATTENTION_LABEL: Record<AttentionKind, string> = {
@@ -85,6 +94,7 @@ export const ATTENTION_LABEL: Record<AttentionKind, string> = {
   "job-overdue": "定期ジョブ 遅延",
   retrying: "自動再起動 試行中",
   "log-errors": "ログ検知",
+  secret: "機密情報の検出",
 };
 
 export type Sources = {
@@ -97,11 +107,14 @@ export type Sources = {
   /** 未確認の検知があるサービス（エラー検知 #16）。 */
   errors?: ServiceErrorSummary[];
   errorsErr?: boolean;
+  /** 機密情報が検出された AI 分析（#20）。 */
+  secrets?: Analysis[];
+  secretsErr?: boolean;
 };
 
 /** 要対応の項目の移動先（ログ検知は ERRORS、それ以外は APPS）。 */
 export function attentionHref(it: AttentionItem): string {
-  return it.kind === "log-errors"
+  return it.kind === "log-errors" || it.kind === "secret"
     ? errorsHref(it.appId, it.serviceId)
     : appsHref(it.appId, it.serviceId);
 }
@@ -111,6 +124,23 @@ const EXCERPT = 120;
 /** 要対応の一覧（急ぐ順）。取得できない情報源の項目は含めない。 */
 export function buildAttention(apps: DashApp[], src: Sources): AttentionItem[] {
   const items: AttentionItem[] = [];
+  if (!src.secretsErr) {
+    for (const j of src.secrets ?? []) {
+      const a = apps.find((x) => x.def.id === j.app_id);
+      if (!a || !hasSecrets(j)) continue;
+      items.push({
+        id: `${hkey(j.app_id, j.service_id)}#secret#${j.id}`,
+        kind: "secret",
+        sev: 0,
+        appId: j.app_id,
+        appName: a.def.name,
+        serviceId: j.service_id,
+        serviceName: a.def.services.find((s) => s.id === j.service_id)?.name || j.service_name,
+        message: `AI 分析で ${secretKinds(j.sensitive, "・")} を検出(${j.file_name})。ログには機密情報が含まれない前提のため、対象のログを確認してください。`,
+        secret: { count: secretCount(j) },
+      });
+    }
+  }
   if (!src.errorsErr) {
     for (const e of src.errors ?? []) {
       const a = apps.find((x) => x.def.id === e.app_id);
