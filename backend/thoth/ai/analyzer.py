@@ -15,11 +15,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import threading
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import Engine, delete, update
+from sqlalchemy import Engine, delete, select, update
 from sqlalchemy.orm import Session
 
 from thoth.ai import sensitive
@@ -121,6 +122,12 @@ def _text(v: object, limit: int = TEXT_LIMIT) -> str:
     return v.strip()[:limit] if isinstance(v, str) else ""
 
 
+def _safe_excerpt(text: str) -> str:
+    """AI が返した抜粋。伏せ字（●）が無いものは値が残っている恐れがあるので表示しない。"""
+    red = sensitive.redact(text)
+    return red if "●" in red else "（抜粋は表示しません）"
+
+
 def parse_result(text: str) -> dict[str, object]:
     """AI の応答を検証して整形する。形式が不正なら ValueError。値の機密らしき部分は伏せる。"""
     data = _strip_json(text)
@@ -151,7 +158,7 @@ def parse_result(text: str) -> dict[str, object]:
         found.append(
             sensitive.Finding(
                 kind if kind in sensitive.KINDS else "other",
-                sensitive.redact(_text(s.get("excerpt"), sensitive.EXCERPT_LIMIT)),
+                _safe_excerpt(_text(s.get("excerpt"), sensitive.EXCERPT_LIMIT)),
                 count if isinstance(count, int) and count > 0 else 1,
             )
         )
@@ -194,6 +201,7 @@ class AiAnalyzer:
         self._send = sender
         self._queue: asyncio.Queue[int] | None = None
         self._task: asyncio.Task[None] | None = None
+        self._submit_lock = threading.Lock()
 
     @property
     def slack_enabled(self) -> bool:
@@ -209,7 +217,9 @@ class AiAnalyzer:
                 rule_name=event.rule_name,
                 severity=event.severity,
                 file_name=event.file_name,
-                line=event.line,
+                line=sensitive.redact(
+                    event.line
+                ),  # 保存・表示する行は伏せ字（AI へは生の行を渡す）
                 status="pending",
                 created_at=_now(),
             )
@@ -217,8 +227,19 @@ class AiAnalyzer:
             s.commit()
             return job.id
 
-    def submit(self, event: ErrorEvent) -> int:
-        job_id = self.create_job(event)
+    def submit(self, event: ErrorEvent) -> int | None:
+        """ジョブを作って待ち行列へ入れる。同じ検知に pending / running があれば None（原子的）。"""
+        with self._submit_lock:
+            with Session(self._engine) as s:
+                active = s.scalar(
+                    select(AiAnalysis.id).where(
+                        AiAnalysis.event_id == event.id,
+                        AiAnalysis.status.in_(("pending", "running")),
+                    )
+                )
+            if active is not None:
+                return None
+            job_id = self.create_job(event)
         if self._queue is not None:
             self._queue.put_nowait(job_id)
         return job_id

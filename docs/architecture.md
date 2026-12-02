@@ -441,17 +441,17 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 
 ## 方針
 - 各アプリのログには機密情報を含めない前提で、AI にはログをそのまま渡す。機密情報らしきものが含まれていたら「異常」として検出し、UI と Slack（#17）に通知する。
-- AI は `AIProvider`（`complete(prompt) -> str`）で抽象化し、実装は `ClaudeCodeProvider`（`claude -p --output-format json --tools "" --no-session-persistence`）。**組み込みツールをすべて無効**にし（ログは信頼できない入力で、プロンプトインジェクションでファイル・コマンドを触らせない）、プロンプトは標準入力で渡す（argv・シェルに載せない）。
+- AI は `AIProvider`（`complete(prompt) -> str`）で抽象化し、実装は `ClaudeCodeProvider`（`claude -p --output-format json --tools "" --no-session-persistence`）。**組み込みツールをすべて無効**にし、環境変数は最小限（`PATH` / `HOME` など ＋ `ANTHROPIC_*` / `CLAUDE_*`。Slack の Webhook は渡さない）・作業ディレクトリは一時ディレクトリ・`--strict-mcp-config` とし（ログは信頼できない入力で、プロンプトインジェクションでファイル・コマンドを触らせない）、プロンプトは標準入力で渡す（argv・シェルに載せない）。
 
 ## ジョブ
 - `ai_analysis`（マイグレーション 0009）: `status` = `pending` / `running` / `succeeded` / `failed`。`app_id` などは検知時点の値を残す。`causes` / `suggestions` / `sensitive` は JSON 文字列。
-- `AiAnalyzer`（lifespan の常駐ワーカー）が pending を 1 件ずつ実行する（subprocess は別スレッド）。thoth 再起動時に pending / running で残っていたジョブは `failed`（`interrupted`）にする。保持期間（`ai.retention_days`）を過ぎたものは 1 時間ごとに削除。
+- `AiAnalyzer`（lifespan の常駐ワーカー）が pending を 1 件ずつ実行する（subprocess は別スレッド）。同じ検知への二重投入は `submit` のロックで原子的に防ぐ（409）。thoth 停止時に実行中の CLI は止めない（最長 `ai.timeout` 秒で終わる）。再起動時に pending / running で残っていたジョブは `failed`（`interrupted`）にする。保持期間（`ai.retention_days`）を過ぎたものは 1 時間ごとに削除。
 - 検知行の前後（最大 `ai.context_lines` 行、前 75%・後ろ 25%。ファイルから 256KB まで）をプロンプトに埋め込み、JSON（summary / causes[text, confidence, evidence] / suggestions / sensitive）で返させる。ログが読めなければ検知行だけで分析する。
 - 失敗の種別（`failure_kind`）と理由（`failure_message`。機密情報らしき部分は伏せる）が残る: `usage_limit`（利用上限）/ `timeout` / `cli_error`（異常終了）/ `not_found`（claude コマンドなし）/ `bad_output`（出力を解釈できない）/ `interrupted`。
 
 ## 機密情報の検出と通知
 - AI の検出に加え、**ルールベース**（`ai/sensitive.py`。API キー・トークン・パスワード・秘密鍵・Bearer・JWT・URL 内の認証情報など）でも前後のログを走査し、結果を統合する（AI の見落としを補う）。種別は `api_key` / `token` / `password` / `private_key` / `other`。
-- **値は常に伏せ字**（`●●●●`。先頭 2 文字だけ残す）にして保存・表示・通知する。AI の応答の抜粋も同じ伏せ字処理を通す。
+- **AI（claude CLI）へはログをそのまま渡す**（issue の決定。機密情報を検出するために必要）。一方、thoth が**保存・表示・通知する値は常に伏せ字**（`●●●●`。先頭 2 文字だけ残す）: `ai_analysis.line`（検知行）も保存時に伏せ、AI の応答の抜粋も伏せ字処理を通す（伏せ字の無い抜粋は「抜粋は表示しません」にする）。なお既存の ERRORS 検知結果（#16）の行は元から生のまま（別 issue の範囲）。
 - 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。
 
 ## 設定（`config.yaml` の `ai`）

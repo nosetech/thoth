@@ -182,12 +182,9 @@ def create_analysis(
     event = session.get(ErrorEvent, body.event_id)
     if event is None:
         raise HTTPException(status_code=404, detail="event not found")
-    active = session.scalar(
-        select(AiAnalysis.id).where(AiAnalysis.event_id == event.id, AiAnalysis.status.in_(ACTIVE))
-    )
-    if active is not None:
-        raise HTTPException(status_code=409, detail="analysis already in progress")
     job_id = analyzer.submit(event)
+    if job_id is None:
+        raise HTTPException(status_code=409, detail="analysis already in progress")
     session.expire_all()
     a = session.get(AiAnalysis, job_id)
     assert a is not None

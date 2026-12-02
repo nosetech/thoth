@@ -236,3 +236,77 @@ def test_api(engine, tmp_path, monkeypatch):
         assert ai_api.router
     finally:
         app.dependency_overrides.clear()
+
+
+def test_stored_line_is_redacted_but_prompt_gets_raw(engine, tmp_path):
+    ev = add_event(engine, tmp_path, ["ok", "ERROR password=hunter2hunter2 failed"], 1)
+    fake = Fake()
+    an = AiAnalyzer(engine, Holder(make_app(tmp_path)), fake, AiConfig())
+    jid = an.submit(ev)
+    an.run_job(jid)
+    with Session(engine) as s:
+        assert "hunter2hunter2" not in s.get(AiAnalysis, jid).line
+    assert "hunter2hunter2" in fake.prompts[0]  # 検出のため AI にはそのまま渡す（設計）
+
+
+def test_submit_is_atomic_per_event(engine, tmp_path):
+    import threading
+
+    ev = add_event(engine, tmp_path, ["ERROR x"], 0)
+    an = AiAnalyzer(engine, Holder(make_app(tmp_path)), Fake(), AiConfig())
+    results = []
+    ts = [threading.Thread(target=lambda: results.append(an.submit(ev))) for _ in range(8)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert sum(r is not None for r in results) == 1
+
+
+def test_ai_excerpt_without_mask_is_hidden():
+    r = parse_result(
+        json.dumps(
+            {
+                "summary": "s",
+                "sensitive": [
+                    {"kind": "token", "excerpt": "token=rawvalue123456"},
+                    {"kind": "token", "excerpt": "token=ab●●●●"},
+                ],
+            }
+        )
+    )
+    ex = [f.excerpt for f in r["sensitive"]]
+    assert "rawvalue123456" not in " ".join(ex) and any("●" in e for e in ex)
+
+
+def test_read_context_edges(tmp_path):
+    p = tmp_path / "a.log"
+    p.write_text("only\n")
+    assert read_context(p, 0, 200) == (["only"], 0)
+    p.write_text("a\nb\nc")  # 末尾に改行なし
+    ctx, at = read_context(p, 4, 200)
+    assert ctx[at] == "c"
+
+
+def test_purge_removes_old_jobs(engine, tmp_path):
+    from datetime import timedelta
+
+    ev = add_event(engine, tmp_path, ["ERROR x"], 0)
+    an = AiAnalyzer(engine, Holder(make_app(tmp_path)), Fake(), AiConfig(retention_days=1))
+    jid = an.create_job(ev)
+    with Session(engine) as s:
+        s.get(AiAnalysis, jid).created_at = datetime.now(UTC) - timedelta(days=2)
+        s.commit()
+    an._purge()
+    with Session(engine) as s:
+        assert s.get(AiAnalysis, jid) is None
+
+
+def test_provider_env_is_minimal(monkeypatch):
+    monkeypatch.setenv("THOTH_SLACK_WEBHOOK_URL", "https://hooks.slack.com/services/T/B/X")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "k")
+    env = ClaudeCodeProvider._env()
+    assert "THOTH_SLACK_WEBHOOK_URL" not in env and "ANTHROPIC_API_KEY" in env
+
+
+def test_scan_records_each_kind_per_line():
+    f = sensitive.scan(["token=abcdefgh1234 password=hunter2hunter2"])
+    assert {x.kind for x in f} >= {"token", "password"}

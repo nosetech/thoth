@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from typing import Protocol
 
 # 失敗の種別（ai_analysis.failure_kind）
@@ -23,7 +25,7 @@ INTERRUPTED = "interrupted"
 FAILURE_KINDS = (USAGE_LIMIT, TIMEOUT, CLI_ERROR, NOT_FOUND, BAD_OUTPUT, INTERRUPTED)
 
 _LIMIT_RE = re.compile(
-    r"usage limit|rate limit|limit reached|limit will reset|quota|overloaded|\b429\b",
+    r"usage limit|rate limit|limit reached|limit will reset|too many requests",
     re.IGNORECASE,
 )
 MESSAGE_LIMIT = 500
@@ -48,8 +50,25 @@ class ClaudeCodeProvider:
         self._timeout = timeout
         self._model = model
 
+    @staticmethod
+    def _env() -> dict[str, str]:
+        """CLI に渡す環境変数は最小限（Slack の Webhook などの秘密を継承させない）。"""
+        keep = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "SHELL")
+        env = {k: os.environ[k] for k in keep if k in os.environ}
+        env.update({k: v for k, v in os.environ.items() if k.startswith(("ANTHROPIC_", "CLAUDE_"))})
+        return env
+
     def _argv(self, exe: str) -> list[str]:
-        argv = [exe, "-p", "--output-format", "json", "--tools", "", "--no-session-persistence"]
+        argv = [
+            exe,
+            "-p",
+            "--output-format",
+            "json",
+            "--tools",
+            "",
+            "--no-session-persistence",
+            "--strict-mcp-config",
+        ]
         if self._model:
             argv += ["--model", self._model]
         return argv
@@ -66,6 +85,8 @@ class ClaudeCodeProvider:
                 text=True,
                 timeout=self._timeout,
                 check=False,
+                env=self._env(),
+                cwd=tempfile.gettempdir(),  # 中立な作業ディレクトリ（プロジェクトの設定を拾わない）
             )
         except subprocess.TimeoutExpired:
             raise AIProviderError(TIMEOUT, f"{self._timeout} 秒以内に完了しませんでした") from None

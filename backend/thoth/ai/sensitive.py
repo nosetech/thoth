@@ -76,9 +76,10 @@ def scan(lines: list[str]) -> list[Finding]:
     """ログ行から機密情報らしき文字列を探す。同じ種別・同じ伏せ字の抜粋は件数にまとめる。"""
     found: dict[tuple[str, str], int] = {}
     for line in lines:
+        seen: set[str] = set()
         for kind, pat in _PATTERNS:
-            if pat.search(line):
+            if kind not in seen and pat.search(line):  # 1 行に複数の種別があれば種別ごとに記録
+                seen.add(kind)
                 key = (kind, redact(" ".join(line.split()))[:EXCERPT_LIMIT])
                 found[key] = found.get(key, 0) + 1
-                break
     return [Finding(k, ex, n) for (k, ex), n in list(found.items())[:MAX_FINDINGS]]
