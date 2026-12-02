@@ -8,6 +8,7 @@ import { MINI_STRIP_SIZE, type DashApp } from "@/lib/dashboard";
 import { hkey, type HealthSample, type ServiceHealth } from "@/lib/health";
 import { rkey, type ServiceRestart } from "@/lib/restart";
 import type { ScheduledJob } from "@/lib/scheduled";
+import type { Analysis, AnalysisList } from "@/lib/ai";
 import type { ErrorList, ServiceErrorSummary } from "@/lib/errors";
 
 const byKey = <T>(list: T[], key: (t: T) => string): Record<string, T> =>
@@ -30,6 +31,8 @@ export function useDashboardData(paused: boolean) {
   const [jobsErr, setJobsErr] = useState(false);
   const [errors, setErrors] = useState<ServiceErrorSummary[]>([]);
   const [errorsErr, setErrorsErr] = useState(false);
+  const [secrets, setSecrets] = useState<Analysis[]>([]);
+  const [secretsErr, setSecretsErr] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [cycle, setCycle] = useState(0);
@@ -54,6 +57,9 @@ export function useDashboardData(paused: boolean) {
       const restartP = orNull(apiFetch<ServiceRestart[]>("/api/auto-restart"));
       const jobsP = orNull(apiFetch<ScheduledJob[]>("/api/scheduled"));
       const errorsP = orNull(apiFetch<ErrorList>("/api/errors", { query: { limit: 1 } }));
+      const secretsP = orNull(
+        apiFetch<AnalysisList>("/api/ai/analyses", { query: { sensitive_only: true, limit: 50 } }),
+      );
       const defs = await apiFetch<AppDef[]>("/api/apps");
       const views = await Promise.all(
         defs.map(async (def): Promise<DashApp> => {
@@ -63,7 +69,7 @@ export function useDashboardData(paused: boolean) {
           return { def, statuses };
         }),
       );
-      const [hl, rl, jl, el] = await Promise.all([healthP, restartP, jobsP, errorsP]);
+      const [hl, rl, jl, el, sl] = await Promise.all([healthP, restartP, jobsP, errorsP, secretsP]);
       // 履歴は一覧表示用の小さな推移のみ。取得できないサービスは推移なしにする
       const hist = hl
         ? await Promise.all(
@@ -91,6 +97,8 @@ export function useDashboardData(paused: boolean) {
       setJobsErr(!jl);
       if (el) setErrors(el.summary.services);
       setErrorsErr(!el);
+      if (sl) setSecrets(sl.analyses);
+      setSecretsErr(!sl);
       setApps(views);
       setLoadError(false);
       setPollErr(0);
@@ -144,6 +152,8 @@ export function useDashboardData(paused: boolean) {
     jobsErr,
     errors,
     errorsErr,
+    secrets,
+    secretsErr,
     lastUpdated,
     refreshing,
     cycle,

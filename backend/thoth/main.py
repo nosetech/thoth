@@ -6,6 +6,7 @@ import uvicorn
 from fastapi import FastAPI
 
 from thoth.api import (
+    ai,
     apps,
     auto_restart,
     bulk,
@@ -19,6 +20,7 @@ from thoth.api import (
     service_health,
 )
 from thoth.api.deps import (
+    get_ai_analyzer,
     get_config,
     get_engine,
     get_process_manager,
@@ -41,7 +43,7 @@ BACKEND_HOST = "127.0.0.1"
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """ヘルスチェック（#12）・自動再起動（#13）・エラー検知（#16）・Slack 通知（#17）・
-    CPU・メモリ収集（#18）の常駐ループ。
+    CPU・メモリ収集（#18）・AI ログ分析（#20）の常駐ループ。
 
     設定・DB が不正なら起動しない。Slack の Webhook が未設定なら通知だけ無効にして起動する。
     """
@@ -70,15 +72,18 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             cfg.instance,
         )
     collector = get_resource_collector()
+    analyzer = get_ai_analyzer()
     monitor.start()
     supervisor.start()
     detector.start()
     if notifier is not None:
         notifier.start()
     collector.start()
+    analyzer.start()
     try:
         yield
     finally:
+        await analyzer.stop()
         await collector.stop()
         if notifier is not None:
             await notifier.stop()
@@ -94,6 +99,7 @@ app.include_router(scheduled.router)
 app.include_router(logs.router)
 app.include_router(errors.router)
 app.include_router(resources.router)
+app.include_router(ai.router)
 app.include_router(auto_restart.router)
 app.include_router(apps.router)
 app.include_router(process.router)

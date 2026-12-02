@@ -10,9 +10,11 @@ import {
   miniCells,
   serviceElementId,
   summarize,
+  type AttentionItem,
   type DashApp,
   type Sources,
 } from "./dashboard.ts";
+import type { Analysis } from "./ai.ts";
 import type { ServiceHealth } from "./health.ts";
 import type { ServiceRestart } from "./restart.ts";
 import type { ScheduledJob } from "./scheduled.ts";
@@ -186,4 +188,22 @@ test("buildAttention: 未確認の検知があるサービスを ERRORS への�
     buildAttention(apps, { ...empty, errors: [det("a", "web", 1, 0)], errorsErr: true }).length,
     0,
   );
+});
+
+test("buildAttention: 機密情報の検出は最優先で ERRORS へ（取得失敗なら含めない）", () => {
+  const secret = {
+    id: 7,
+    app_id: "a",
+    service_id: "web",
+    service_name: "web",
+    file_name: "a.log",
+    status: "succeeded",
+    sensitive: [{ kind: "token", excerpt: "Bearer ●●●●", count: 2 }],
+  } as unknown as Analysis;
+  const items = buildAttention(apps, { ...empty, secrets: [secret] });
+  const it = items.find((i) => i.kind === "secret");
+  assert.equal(it?.sev, 0);
+  assert.equal(it?.secret?.count, 2);
+  assert.equal(attentionHref(it as AttentionItem), "/errors?app=a&service=web");
+  assert.equal(buildAttention(apps, { ...empty, secrets: [secret], secretsErr: true }).length, 0);
 });

@@ -6,9 +6,12 @@ from fastapi import Depends
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
+from thoth.ai.analyzer import AiAnalyzer
+from thoth.ai.provider import ClaudeCodeProvider
 from thoth.apps.registry import RegistryHolder
 from thoth.config import DEFAULT_APPS_PATH, Config, load_config
 from thoth.db.session import create_db_engine
+from thoth.notify import slack
 from thoth.process.manager import ProcessManager
 from thoth.resources.collector import ResourceCollector
 
@@ -47,6 +50,15 @@ def get_resource_collector() -> ResourceCollector:
         cfg.resources.interval,
         cfg.resources.retention_days,
         cfg.resources.raw_retention_hours,
+    )
+
+
+@lru_cache
+def get_ai_analyzer() -> AiAnalyzer:
+    cfg = get_config()
+    provider = ClaudeCodeProvider(cfg.ai.command, cfg.ai.timeout, cfg.ai.model)
+    return AiAnalyzer(
+        get_engine(), get_registry_holder(), provider, cfg.ai, slack.load_webhook_url()
     )
 
 

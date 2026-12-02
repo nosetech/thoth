@@ -62,6 +62,17 @@ class NotifyConfig:
     include_line: bool = True  # エラー検知の通知にログ行（先頭 200 文字）を含める
 
 
+@dataclass(frozen=True)
+class AiConfig:
+    """AI ログ分析（#20）。Claude Code CLI（``claude -p``）をワンショットで実行する。"""
+
+    command: str = "claude"  # 実行するコマンド（PATH 上の名前か絶対パス）
+    timeout: int = 300  # 1 回の分析のタイムアウト（秒）
+    context_lines: int = 200  # 検知行を含めて渡すログの最大行数
+    retention_days: int = 30  # 分析結果の保持期間（日）
+    model: str | None = None  # --model に渡す値（省略時は CLI の既定）
+
+
 NOTIFY_SEVERITIES = ("error", "warn")
 RESOURCES_MIN_INTERVAL = 5  # 収集の負荷を抑えるため、これより短い間隔は指定できない
 
@@ -94,6 +105,7 @@ class Config:
     errors: ErrorsConfig = field(default_factory=ErrorsConfig)
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     resources: ResourcesConfig = field(default_factory=ResourcesConfig)
+    ai: AiConfig = field(default_factory=AiConfig)
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -173,6 +185,18 @@ def _resources(data: dict[str, Any]) -> ResourcesConfig:
     )
 
 
+def _ai(data: dict[str, Any]) -> AiConfig:
+    d = AiConfig()
+    model = data.get("model", d.model)
+    return AiConfig(
+        command=_nonempty_str(data.get("command", d.command), "ai.command"),
+        timeout=_positive(data.get("timeout", d.timeout), "ai.timeout"),
+        context_lines=_positive(data.get("context_lines", d.context_lines), "ai.context_lines"),
+        retention_days=_positive(data.get("retention_days", d.retention_days), "ai.retention_days"),
+        model=None if model is None else _nonempty_str(model, "ai.model"),
+    )
+
+
 def parse_config(raw: Any) -> Config:
     if raw is None:
         raw = {}
@@ -189,6 +213,7 @@ def parse_config(raw: Any) -> Config:
         "errors",
         "notify",
         "resources",
+        "ai",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -203,6 +228,7 @@ def parse_config(raw: Any) -> Config:
     er = _section(raw.get("errors"), "errors", ErrorsConfig)
     nt = _section(raw.get("notify"), "notify", NotifyConfig)
     rs = _section(raw.get("resources"), "resources", ResourcesConfig)
+    ai = _section(raw.get("ai"), "ai", AiConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -220,6 +246,7 @@ def parse_config(raw: Any) -> Config:
         ),
         notify=_notify(nt),
         resources=_resources(rs),
+        ai=_ai(ai),
     )
 
 
