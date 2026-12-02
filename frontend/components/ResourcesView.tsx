@@ -626,7 +626,7 @@ export function ResourcesView() {
                         {g.app_name}
                       </p>
                     )}
-                    <ul className="flex flex-col gap-2">
+                    <ul className={`flex flex-col gap-2 ${grouped ? "ms-4" : ""}`}>
                       {g.services.map((s) => {
                         const why = reason(s, next);
                         return (
