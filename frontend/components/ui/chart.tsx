@@ -1,7 +1,7 @@
 "use client";
 
 // cosmic-ui（rizznme/cosmic-ui fd06957）の chart.tsx（Chart.js のラッパー）。thoth 変更（最小限）:
-// - `config` が変わったらデータ・オプション・プラグインを反映する（取り込み元は初回の config しか使わない）
+// - `config` が変わったらデータ・オプションを反映する（取り込み元は初回の config しか使わない）
 // - アンマウント時にチャートを破棄する
 // - `onChart` で Chart.js のインスタンスを渡す（キーボード操作でツールチップを動かすため）
 import ChartJs, { type ChartConfiguration } from "chart.js/auto";
@@ -54,8 +54,8 @@ function Chart({
     if (!chart) return;
     chart.data = config.data;
     chart.options = config.options ?? {};
-    // プラグイン（データなし帯など）は更新のたびに差し替える
-    chart.config.plugins = config.plugins;
+    // プラグインは初回のみ反映する（Config.plugins は getter のみで差し替え不可。
+    // 更新したい値はプラグインのオプション経由で渡す）
     chart.update("none");
   }, [config]);
 

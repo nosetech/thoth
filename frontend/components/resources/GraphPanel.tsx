@@ -1,6 +1,6 @@
 "use client";
 
-import type { Chart as ChartJs, ChartConfiguration } from "chart.js/auto";
+import type { Chart as ChartJs, ChartConfiguration, ChartType } from "chart.js/auto";
 import { Activity, RefreshCw, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge, Spinner } from "@/components/apps/parts";
@@ -50,10 +50,22 @@ const maxOf = (p: SeriesPoint, k: Kind) => (k === "cpu" ? p.cpu_max : p.rss_max)
 const fmtVal = (v: number, k: Kind) => (k === "cpu" ? formatCpu(v) : formatBytes(v));
 
 /** 「データなし」の区間を斜線ではなく薄い帯と文言で描く Chart.js プラグイン（独自の見た目の値は持たない）。 */
-function gapPlugin(ranges: [number, number][]) {
-  return {
-    id: "thothGaps",
-    beforeDatasetsDraw(chart: ChartJs) {
+declare module "chart.js" {
+  interface PluginOptionsByType<TType extends ChartType> {
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
+    thothGaps?: { ranges?: [number, number][] };
+  }
+}
+
+// プラグイン本体は固定で、描く範囲はオプション（options.plugins.thothGaps.ranges）から読む。
+// Chart.js の Config.plugins は setter が無く差し替えられないため、更新はオプション経由で行う。
+const gapPlugin = {
+  id: "thothGaps",
+  beforeDatasetsDraw(chart: ChartJs) {
+    const opts = (chart.options.plugins as Record<string, unknown> | undefined)?.thothGaps as
+      { ranges?: [number, number][] } | undefined;
+    const ranges = opts?.ranges ?? [];
+    {
       const { ctx, chartArea: a, scales } = chart;
       const x = scales.x;
       ctx.save();
@@ -71,9 +83,9 @@ function gapPlugin(ranges: [number, number][]) {
         }
       }
       ctx.restore();
-    },
-  };
-}
+    }
+  },
+};
 
 function buildConfig(
   s: Series,
@@ -140,6 +152,7 @@ function buildConfig(
       maintainAspectRatio: false,
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
+        thothGaps: { ranges: gapRanges(s.points, s.resolution_seconds, sinceMs, untilMs) },
         legend: { display: false },
         tooltip: {
           filter: (item) => !(item.dataset as { isRef?: boolean }).isRef && item.raw !== null,
@@ -184,7 +197,7 @@ function buildConfig(
         },
       },
     },
-    plugins: [gapPlugin(gapRanges(s.points, s.resolution_seconds, sinceMs, untilMs))],
+    plugins: [gapPlugin],
   };
 }
 
