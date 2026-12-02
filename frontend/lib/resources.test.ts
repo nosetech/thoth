@@ -10,6 +10,11 @@ import {
   nextCollectAt,
   procLabel,
   ratio,
+  gapRanges,
+  resolutionLabel,
+  tickLabel,
+  xTicks,
+  withGaps,
   totals,
   type ServiceResource,
 } from "./resources.ts";
@@ -104,4 +109,68 @@ test("meterScale uses shown max with a 100% floor for CPU", () => {
   assert.equal(ratio(50, 100), 0.5);
   assert.equal(ratio(150, 100), 1);
   assert.equal(ratio(1, 0), 0);
+});
+
+test("resolutionLabel: 生データは収集間隔、集約は平均の区間", () => {
+  assert.equal(resolutionLabel(30, false), "30 秒ごと");
+  assert.equal(resolutionLabel(300, true), "5 分平均");
+  assert.equal(resolutionLabel(3600, true), "1 時間平均");
+});
+
+test("withGaps: 間隔が resolution の 2.5 倍を超えると線を切る", () => {
+  const p = (min: number, cpu: number | null) => ({
+    at: new Date(Date.UTC(2026, 0, 1, 0, min)).toISOString(),
+    cpu_avg: cpu,
+    cpu_min: cpu,
+    cpu_max: cpu,
+    rss_avg: 1,
+    rss_min: 1,
+    rss_max: 1,
+    num_procs: 1,
+  });
+  const out = withGaps([p(0, 1), p(5, 2), p(30, 3)], 300, (x) => x.cpu_avg);
+  assert.deepEqual(
+    out.map((c) => c.y),
+    [1, 2, null, 3],
+  );
+  assert.equal(out[2].x, out[1].x + 300_000); // 欠落の直前の点の 1 区間後で切る
+  assert.deepEqual(
+    withGaps([], 300, (x) => x.cpu_avg),
+    [],
+  );
+});
+
+test("gapRanges: 途中・先頭・末尾の値が無い時間帯を返す", () => {
+  const MIN = 60_000;
+  const t0 = Date.UTC(2026, 0, 1, 0, 0);
+  const pt = (min: number) => ({
+    at: new Date(t0 + min * MIN).toISOString(),
+    cpu_avg: 1,
+    cpu_min: 1,
+    cpu_max: 1,
+    rss_avg: 1,
+    rss_min: 1,
+    rss_max: 1,
+    num_procs: 1,
+  });
+  // 5 分間隔: 20〜25 分に点があり、途中 25→60 と先頭 0→20・末尾 65→120 が欠落
+  const pts = [pt(20), pt(25), pt(60), pt(65)];
+  assert.deepEqual(gapRanges(pts, 300, t0, t0 + 120 * MIN), [
+    [t0, t0 + 20 * MIN],
+    [t0 + 30 * MIN, t0 + 60 * MIN],
+    [t0 + 70 * MIN, t0 + 120 * MIN],
+  ]);
+  assert.deepEqual(gapRanges([], 300, t0, t0 + 120 * MIN), []);
+  assert.deepEqual(gapRanges([pt(0), pt(5)], 300, t0, t0 + 10 * MIN), []); // 欠落なし
+});
+
+test("xTicks: 期間に応じた粗さで時刻の区切りを返す", () => {
+  const H = 3600_000;
+  const from = Date.UTC(2026, 0, 1, 0, 7);
+  const t1 = xTicks(from, from + H, 0);
+  assert.equal(t1.length, 4); // 15 分刻み
+  assert.ok(t1.every((t) => t % (15 * 60_000) === 0));
+  const t7 = xTicks(from, from + 7 * 24 * H, 0);
+  assert.ok(t7.every((t) => t % (24 * H) === 0) && t7.length === 7);
+  assert.equal(tickLabel(Date.UTC(2026, 0, 2), 7 * 24 * H).includes("/"), true);
 });

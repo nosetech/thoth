@@ -1,8 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import {
+  Activity,
   AppWindow,
   Check,
   ChevronRight,
@@ -18,6 +19,7 @@ import {
 } from "lucide-react";
 import { Badge, Meter } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
+import { GraphPanel } from "@/components/resources/GraphPanel";
 import { usePolling } from "@/components/shell/usePolling";
 import { EmptyState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -181,6 +183,47 @@ function GoApps({ s, compact }: { s: ServiceResource; compact?: boolean }) {
   );
 }
 
+/** デスクトップ（表）か。表とカードを両方描くため、グラフは見えている側にだけ出す。 */
+function useIsDesktop(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      const mq = window.matchMedia("(min-width: 768px)");
+      mq.addEventListener("change", cb);
+      return () => mq.removeEventListener("change", cb);
+    },
+    () => window.matchMedia("(min-width: 768px)").matches,
+    () => true,
+  );
+}
+
+const svcKey = (s: ServiceResource) => `${s.app_id}/${s.service_id}`;
+const panelIdOf = (s: ServiceResource) => `gp-${s.app_id}-${s.service_id}`;
+
+function GraphButton({
+  s,
+  open,
+  onToggle,
+}: {
+  s: ServiceResource;
+  open: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <Button
+      type="button"
+      id={`gbtn-${panelIdOf(s)}`}
+      className={GO}
+      aria-expanded={open}
+      aria-controls={panelIdOf(s)}
+      aria-label={`${s.app_name} / ${s.service_name} のグラフ`}
+      onClick={onToggle}
+    >
+      <Activity size={14} aria-hidden="true" className="me-1" />
+      <span>グラフ</span>
+    </Button>
+  );
+}
+
 function Tile({
   icon,
   label,
@@ -233,6 +276,8 @@ export function ResourcesView() {
   const [sort, setSort] = useState<SortKey>("app");
   const [showStopped, setShowStopped] = useState(true);
   const [now, setNow] = useState(0);
+  const desktop = useIsDesktop();
+  const [openKey, setOpenKey] = useState<string | null>(null); // グラフを開いているサービス（1 つまで）
   const [live, setLive] = useState("");
   const inFlight = useRef(false);
   const failed = useRef(false);
@@ -241,6 +286,22 @@ export function ResourcesView() {
     setLive("");
     setTimeout(() => setLive(m), 30);
   }, []);
+
+  const closeGraph = useCallback((s: ServiceResource) => {
+    setOpenKey(null);
+    setTimeout(() => document.getElementById(`gbtn-${panelIdOf(s)}`)?.focus(), 0);
+  }, []);
+  const graphPanel = (s: ServiceResource) => (
+    <GraphPanel
+      key={svcKey(s)}
+      appId={s.app_id}
+      appName={s.app_name}
+      serviceId={s.service_id}
+      serviceName={s.service_name}
+      panelId={panelIdOf(s)}
+      onClose={() => closeGraph(s)}
+    />
+  );
 
   const load = useCallback(async () => {
     if (inFlight.current) return;
@@ -496,46 +557,59 @@ export function ResourcesView() {
                       {g.services.map((s) => {
                         const why = reason(s, next);
                         return (
-                          <TableRow
-                            key={`${s.app_id}/${s.service_id}`}
-                            className={s.state === "ok" ? "" : "text-foreground/70"}
-                          >
-                            <TableCell
-                              className={`py-2 pe-3 font-mono ${grouped ? "ps-8" : "ps-3"}`}
-                            >
-                              {!grouped && (
-                                <span className="text-foreground/60">{s.app_name} / </span>
-                              )}
-                              <b>{s.service_name}</b>
-                            </TableCell>
-                            <TableCell className="px-3 py-2">
-                              <StateBadge s={s} />
-                            </TableCell>
-                            {why ? (
-                              <TableCell colSpan={3} className="px-3 py-2 text-xs">
-                                — <span className="ms-1">{why}</span>
+                          <Fragment key={svcKey(s)}>
+                            <TableRow className={s.state === "ok" ? "" : "text-foreground/70"}>
+                              <TableCell className="px-3 py-2 font-mono">
+                                {!grouped && (
+                                  <span className="text-foreground/60">{s.app_name} / </span>
+                                )}
+                                <b>{s.service_name}</b>
                               </TableCell>
-                            ) : (
-                              <>
-                                <TableCell className="px-3 py-2 whitespace-nowrap">
-                                  <CpuValue s={s} scale={scale} />
+                              <TableCell className="px-3 py-2">
+                                <StateBadge s={s} />
+                              </TableCell>
+                              {why ? (
+                                <TableCell colSpan={3} className="px-3 py-2 text-xs">
+                                  — <span className="ms-1">{why}</span>
                                 </TableCell>
-                                <TableCell className="px-3 py-2 whitespace-nowrap">
-                                  <MemValue s={s} scale={scale} />
-                                </TableCell>
-                                <TableCell className="px-3 py-2 whitespace-nowrap">
-                                  <Procs s={s} />
-                                </TableCell>
-                              </>
+                              ) : (
+                                <>
+                                  <TableCell className="px-3 py-2 whitespace-nowrap">
+                                    <CpuValue s={s} scale={scale} />
+                                  </TableCell>
+                                  <TableCell className="px-3 py-2 whitespace-nowrap">
+                                    <MemValue s={s} scale={scale} />
+                                  </TableCell>
+                                  <TableCell className="px-3 py-2 whitespace-nowrap">
+                                    <Procs s={s} />
+                                  </TableCell>
+                                </>
+                              )}
+                              <TableCell className="px-3 py-2 font-mono">{s.pid ?? NONE}</TableCell>
+                              <TableCell className="px-3 py-2 text-xs whitespace-nowrap">
+                                <At s={s} now={now} />
+                              </TableCell>
+                              <TableCell className="px-3 py-2 text-right whitespace-nowrap">
+                                <span className="inline-flex gap-2">
+                                  <GraphButton
+                                    s={s}
+                                    open={openKey === svcKey(s)}
+                                    onToggle={() =>
+                                      setOpenKey(openKey === svcKey(s) ? null : svcKey(s))
+                                    }
+                                  />
+                                  <GoApps s={s} compact />
+                                </span>
+                              </TableCell>
+                            </TableRow>
+                            {openKey === svcKey(s) && (
+                              <tr>
+                                <td colSpan={8} className="px-3 pb-3">
+                                  {graphPanel(s)}
+                                </td>
+                              </tr>
                             )}
-                            <TableCell className="px-3 py-2 font-mono">{s.pid ?? NONE}</TableCell>
-                            <TableCell className="px-3 py-2 text-xs whitespace-nowrap">
-                              <At s={s} now={now} />
-                            </TableCell>
-                            <TableCell className="px-3 py-2 text-right">
-                              <GoApps s={s} compact />
-                            </TableCell>
-                          </TableRow>
+                          </Fragment>
                         );
                       })}
                     </TableBody>
@@ -601,8 +675,18 @@ export function ResourcesView() {
                               <span className="text-foreground/60 text-xs">
                                 収集 <At s={s} now={now} />
                               </span>
-                              <GoApps s={s} />
+                              <span className="flex gap-2">
+                                <GraphButton
+                                  s={s}
+                                  open={openKey === svcKey(s)}
+                                  onToggle={() =>
+                                    setOpenKey(openKey === svcKey(s) ? null : svcKey(s))
+                                  }
+                                />
+                                <GoApps s={s} />
+                              </span>
                             </div>
+                            {!desktop && openKey === svcKey(s) && graphPanel(s)}
                           </li>
                         );
                       })}

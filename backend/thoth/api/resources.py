@@ -19,6 +19,7 @@ from thoth.apps.schema import ProcessService
 from thoth.db.models import ResourceSample
 from thoth.process.manager import ProcessError, ProcessManager
 from thoth.resources.collector import ResourceCollector
+from thoth.resources.series import RANGES, build_series
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
 
@@ -31,6 +32,7 @@ CollectorDep = Annotated[ResourceCollector, Depends(get_resource_collector)]
 class CollectorOut(BaseModel):
     interval: int
     retention_days: int
+    raw_retention_hours: int
     last_run_at: datetime | None
     last_duration_ms: float | None
     last_error_at: datetime | None
@@ -62,6 +64,43 @@ class ResourceSampleOut(BaseModel):
     rss_bytes: int
     num_procs: int
     sampled_at: datetime
+
+
+class SeriesPointOut(BaseModel):
+    at: datetime  # 点の時刻（集約の点は区間の開始）
+    cpu_avg: float | None
+    cpu_min: float | None
+    cpu_max: float | None
+    rss_avg: int
+    rss_min: int
+    rss_max: int
+    num_procs: int  # 区間内の最大
+
+
+class StatOut(BaseModel):
+    avg: float | None
+    min: float | None
+    max: float | None
+
+
+class SeriesStatsOut(BaseModel):
+    samples: int
+    cpu: StatOut
+    rss: StatOut
+
+
+class SeriesOut(BaseModel):
+    app_id: str
+    service_id: str
+    range: Literal["1h", "6h", "24h", "7d"]
+    since: datetime
+    until: datetime
+    # 点の間隔（秒）。生データ（1 時間）は収集間隔、それ以外は平均の区間
+    resolution_seconds: int
+    aggregated: bool  # 平均に集約した点か（最小・最大が平均と別に意味を持つ）
+    retention_days: int
+    points: list[SeriesPointOut]
+    stats: SeriesStatsOut
 
 
 def _latest(engine: Engine, app_id: str, service_id: str) -> ResourceSample | None:
@@ -120,6 +159,7 @@ def current(
         collector=CollectorOut(
             interval=collector.interval,
             retention_days=collector.retention_days,
+            raw_retention_hours=collector.raw_retention_hours,
             last_run_at=run.finished_at if run else None,
             last_duration_ms=run.duration_ms if run else None,
             last_error_at=collector.last_error_at,
@@ -158,3 +198,26 @@ def history(
         )
         for r in rows
     ]
+
+
+@router.get("/{app_id}/{service_id}/series")
+def series(
+    app_id: str,
+    service_id: str,
+    holder: HolderDep,
+    engine: EngineDep,
+    collector: CollectorDep,
+    period: Annotated[Literal["1h", "6h", "24h", "7d"], Query(alias="range")] = "1h",
+) -> SeriesOut:
+    """グラフ用の時系列。期間で粒度が変わる（1h: 生データ / 6h・24h: 5 分 / 7d: 1 時間平均）。"""
+    app = holder.registry.get(app_id)
+    svc = next((s for s in app.services if s.id == service_id), None) if app else None
+    if svc is None or not isinstance(svc, ProcessService):
+        raise HTTPException(status_code=404, detail="service not found")
+    data = build_series(engine, app_id, service_id, period)
+    grain = RANGES[period][1]
+    return SeriesOut(
+        **{**data, "resolution_seconds": grain or collector.interval},
+        aggregated=grain is not None,
+        retention_days=collector.retention_days,
+    )

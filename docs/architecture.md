@@ -388,7 +388,7 @@ apps:
 
 # CPU・メモリ収集（#18）
 
-thoth が稼働中と把握している process サービスの CPU・メモリを `psutil` で定期的に取得して保存する（実装: `backend/thoth/resources/collector.py`、`backend/thoth/api/resources.py`）。時系列グラフ・期間選択・間引きは #19。デザインは `docs/design-prompt-ui-resources.md` の指示で追加したもの。
+thoth が稼働中と把握している process サービスの CPU・メモリを `psutil` で定期的に取得して保存する（実装: `backend/thoth/resources/collector.py`、`backend/thoth/api/resources.py`）。時系列グラフ・期間選択・間引きは #19（下の「リソースのグラフと間引き（#19）」）。デザインは `docs/design-prompt-ui-resources.md` の指示で追加したもの。
 
 ## 設定（`config.yaml` の `resources`）
 | キー | 既定 | 説明 |
@@ -412,3 +412,25 @@ thoth が稼働中と把握している process サービスの CPU・メモリ�
 - 使用している cosmic-ui: `Table`（#18 で取り込み。`TableHead` に `scope` / `colSpan` を通す最小限の変更あり）、`RadioGroup`、`Switch`、`Button`。
 - CPU・メモリの横棒メーター（`components/apps/parts.tsx` の `Meter`）: cosmic-ui に該当部品が無いため、判断を仰いだうえで `Badge` と同じく Tailwind のユーティリティだけの小部品とした（独自 CSS は持たない）。長さは表示中の最大値に対する割合で、CPU は 100%（1 コア）を下限にし、100% の位置に目盛り線を置く。1 コア超えは色と「約 n コア」の文言で示す。値は `role="img"` の `aria-label` で数値として読み上げる。
 - デザインとの差分: グループ見出しのアプリ状態バッジ・「操作中」バッジは出さない（API に無い）。CPU の初回（`null`）は「計測中」と表示する。
+
+# リソースのグラフと間引き（#19）
+
+収集した CPU・メモリ（#18）の時系列グラフと期間選択、古いデータの間引き（実装: `backend/thoth/resources/downsample.py`・`series.py`、`backend/thoth/api/resources.py`、`frontend/components/resources/GraphPanel.tsx`）。デザインは `docs/design-prompt-ui-resource-history.md` の指示で追加したもの。
+
+## 間引き（ダウンサンプリング）
+- 生データ（`resource_sample`、収集間隔ごと）は `resources.raw_retention_hours`（既定 24 時間）まで保持し、過ぎたものを **5 分ごとの集約**（`resource_rollup`: 平均・最小・最大・最大プロセス数。平均だけだとスパイクが消えるため最大・最小も持つ）に置き換えて削除する。集約は `resources.retention_days`（既定 7 日）を過ぎたら削除する。
+- 1 時間ごとに実行（収集ループの中。#18 の削除と同じタイミング）。境界は 5 分に切り下げ、バケットの途中で切らない。再実行・設定変更で同じバケットに重なっても既存の集約へ重み付きで足すので欠けない。1 回に 5000 件ずつ処理する。
+- DB の大きさは「24 時間の生データ ＋ 5 分集約 × 保持日数」で頭打ちになる（既定ならサービスあたり約 2880 行 ＋ 2016 行）。
+- `resources.raw_retention_hours` は 1 以上（1 時間の表示は生データだけで描くため）。`retention_days` が短いと生データもそれで削除される。
+
+## API
+- `GET /api/resources/{app_id}/{service_id}/series?range=1h|6h|24h|7d`（既定 `1h`）。`points`（`at` / `cpu_avg` / `cpu_min` / `cpu_max` / `rss_avg` / `rss_min` / `rss_max` / `num_procs`）と、期間内の `stats`（CPU・メモリの平均・最大・最小）、`resolution_seconds`、`aggregated`（平均に集約した点か）、`since` / `until`、`retention_days`。
+- 粒度は期間で変わる: 1 時間=生データ（収集間隔）/ 6・24 時間=5 分平均 / 7 日=1 時間平均。生データと 5 分集約を両方読み、5 分のセルにそろえてから目的の粒度へ重み付きで束ねる（同じ期間に生データと集約が混ざっても正しい）。CPU は求められたサンプルだけで平均する（初回の `null` は入れない）。値が無い時間帯の点は出さない（画面が「データなし」にする）。
+- 旧 `GET /api/resources/{app}/{svc}/history?limit=` は新しい順の生データで、変更なし。
+
+## UI
+- `/resources` の各サービス行（モバイルはカード）の「グラフ」で、その行の下（カード内）にグラフパネルが開く。同時に開けるのは 1 サービスまで。閉じるとボタンへフォーカスを戻す。停止中のサービスの履歴も見られる。
+- パネル: 期間（1 時間 / 6 時間 / 24 時間 / 7 日。cosmic-ui の `RadioGroup`、既定 1 時間）、CPU とメモリの 2 つの面グラフ（期間内の平均・最大・最小つき。CPU は 1 コア = 100% の点線）、集約した期間は最大値を薄い帯で重ねる。値が無い時間帯（thoth・サービスの停止、期間の先頭・末尾を含む）は線を繋がず薄い背景と「データなし」で示す（点の間隔の 2.5 倍を超えると欠落とする）。1 時間は一覧と同じ 5 秒ごとに追従し、それ以外は自動更新せず「更新」ボタンと最終更新時刻を出す。状態: 読み込み中・データなし・取得エラー（再試行）・点が 1〜2 個の収集中。追従中の取得失敗は最後のグラフを残して警告する。
+- アクセシビリティ: グラフはフォーカスでき、矢印・Home/End・PageUp/PageDown で時刻を移動してツールチップと読み上げ（`aria-live`）で値を確認できる。`aria-label` に平均・最大・最小とデータなしの箇所数を入れる。
+- 使用している cosmic-ui: `Chart`（`components/ui/chart.tsx`。Chart.js のラッパー。取り込み元 `rizznme/cosmic-ui` の `src/components/ui/chart.tsx` を #19 で追加。`chart.js` を依存に追加。**thoth 変更（最小限）**: `config` の変更をデータ・オプションに反映する、アンマウント時に破棄する、`onChart` でインスタンスを渡す）、`RadioGroup`、`Button`。
+- デザインとの差分: 「データなし」は斜線ではなく薄い背景（Chart.js のプラグイン）で描く。ホバーのツールチップは Chart.js 標準（CPU とメモリの縦線の同期はしない。キーボード操作では両方のグラフを同じ時刻にそろえる）。保持期間の注記は仮値ではなく実際の設定名（`raw_retention_hours`・`retention_days`）を示す。デザイン上の保持期間（生データ 2 時間・5 分平均 2 日・1 時間平均 30 日）と異なり、実装は 2 段階（生データ 24 時間 ＋ 5 分集約 7 日。7 日表示の 1 時間平均は読み出し時に 5 分集約から計算）。

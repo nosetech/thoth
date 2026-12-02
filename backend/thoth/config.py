@@ -71,7 +71,10 @@ class ResourcesConfig:
     """CPU・メモリ収集（#18）。"""
 
     interval: int = 30  # 収集間隔（秒）。下限 RESOURCES_MIN_INTERVAL
-    retention_days: int = 7  # 収集結果の保持期間（日）
+    retention_days: int = 7  # 収集結果（間引き後を含む）の保持期間（日）
+    raw_retention_hours: int = (
+        24  # 生データ（収集間隔ごと）の保持期間（時間）。以降は 5 分平均に間引く
+    )
 
 
 @dataclass(frozen=True)
@@ -162,6 +165,10 @@ def _resources(data: dict[str, Any]) -> ResourcesConfig:
         interval=interval,
         retention_days=_positive(
             data.get("retention_days", d.retention_days), "resources.retention_days"
+        ),
+        raw_retention_hours=_positive(
+            data.get("raw_retention_hours", d.raw_retention_hours),
+            "resources.raw_retention_hours",
         ),
     )
 

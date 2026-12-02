@@ -46,6 +46,7 @@ def get_resource_collector() -> ResourceCollector:
         get_process_manager(),
         cfg.resources.interval,
         cfg.resources.retention_days,
+        cfg.resources.raw_retention_hours,
     )
 
 

@@ -26,6 +26,7 @@ from thoth.apps.registry import RegistryHolder
 from thoth.apps.schema import ProcessService
 from thoth.db.models import ResourceSample
 from thoth.process.manager import ProcessError, ProcessManager
+from thoth.resources.downsample import downsample, purge_rollups
 
 logger = logging.getLogger(__name__)
 
@@ -161,9 +162,11 @@ class ResourceCollector:
         mgr: ProcessManager,
         interval: int,
         retention_days: int,
+        raw_retention_hours: int = 24,
     ):
         self.interval = interval
         self.retention_days = retention_days
+        self.raw_retention_hours = raw_retention_hours
         self._engine = engine
         self._holder = holder
         self._mgr = mgr
@@ -208,11 +211,16 @@ class ResourceCollector:
         if now_mono >= self._next_purge:
             self._next_purge = now_mono + PURGE_INTERVAL
             try:
-                n = purge_old(self._engine, self.retention_days)
+                moved = downsample(self._engine, self.raw_retention_hours)
+                if moved:
+                    logger.info("CPU・メモリの生データ %d 件を 5 分平均に間引きました", moved)
+                n = purge_old(self._engine, self.retention_days) + purge_rollups(
+                    self._engine, self.retention_days
+                )
                 if n:
                     logger.info("古い CPU・メモリの収集結果を %d 件削除しました", n)
             except Exception:
-                logger.exception("CPU・メモリの収集結果の削除に失敗しました")
+                logger.exception("CPU・メモリの間引き・削除に失敗しました")
 
         targets: list[tuple[tuple[str, str], int]] = []
         for app in self._holder.registry.apps:

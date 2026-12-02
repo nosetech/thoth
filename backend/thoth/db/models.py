@@ -196,3 +196,32 @@ class ResourceSample(Base):
     rss_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
     num_procs: Mapped[int] = mapped_column(Integer, nullable=False)
     sampled_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class ResourceRollup(Base):
+    """ResourceSample を 5 分ごとに集約したもの（間引き。#19）。
+
+    生データ（ResourceSample）は ``resources.raw_retention_hours`` を過ぎると、この集約に置き換えて
+    削除する。平均だけだとスパイクが消えるため最大・最小も持つ。cpu_* は CPU が求められた
+    サンプル（cpu_samples 件）だけの値で、1 件も無ければ None。
+    """
+
+    __tablename__ = "resource_rollup"
+    __table_args__ = (
+        Index("ix_resource_rollup_service", "app_id", "service_id", "bucket_start", unique=True),
+        Index("ix_resource_rollup_bucket", "bucket_start"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    app_id: Mapped[str] = mapped_column(String, nullable=False)
+    service_id: Mapped[str] = mapped_column(String, nullable=False)
+    bucket_start: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    samples: Mapped[int] = mapped_column(Integer, nullable=False)
+    cpu_samples: Mapped[int] = mapped_column(Integer, nullable=False)
+    cpu_avg: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cpu_min: Mapped[float | None] = mapped_column(Float, nullable=True)
+    cpu_max: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rss_avg: Mapped[float] = mapped_column(Float, nullable=False)
+    rss_min: Mapped[int] = mapped_column(Integer, nullable=False)
+    rss_max: Mapped[int] = mapped_column(Integer, nullable=False)
+    procs_max: Mapped[int] = mapped_column(Integer, nullable=False)

@@ -231,3 +231,96 @@ def test_loop_records_last_error(tmp_path, engine, monkeypatch):  # noqa: F811
 
     asyncio.run(run())
     assert collector.last_error_at is not None
+
+
+def _add_samples(eng, start, count, step, cpu=10.0, rss=100):
+    with Session(eng) as ses:
+        for i in range(count):
+            ses.add(
+                ResourceSample(
+                    app_id="demo",
+                    service_id="web",
+                    pid=1,
+                    cpu_percent=None if i == 0 else cpu + i,
+                    rss_bytes=rss + i,
+                    num_procs=1 + i % 3,
+                    sampled_at=start + timedelta(seconds=step * i),
+                )
+            )
+        ses.commit()
+
+
+def test_downsample_moves_old_samples_into_rollups(engine):  # noqa: F811
+    from thoth.db.models import ResourceRollup
+    from thoth.resources.downsample import downsample, floor_bucket, purge_rollups
+
+    now = datetime.now(UTC)
+    start = floor_bucket(now - timedelta(hours=30))
+    _add_samples(engine, start, 20, 30)  # 10 分ぶん（5 分バケット 2 つ）
+    _add_samples(engine, now - timedelta(minutes=10), 5, 30)  # 直近は残す
+    assert downsample(engine, 24, now) == 20
+    with Session(engine) as ses:
+        assert len(ses.scalars(select(ResourceSample)).all()) == 5
+        rolls = ses.scalars(select(ResourceRollup).order_by(ResourceRollup.bucket_start)).all()
+    assert [r.samples for r in rolls] == [10, 10]
+    assert rolls[0].cpu_samples == 9 and rolls[0].cpu_max == 19.0  # 先頭の None は平均に入れない
+    assert downsample(engine, 24, now) == 0  # 再実行しても変わらない
+    assert purge_rollups(engine, 1, now) == 2  # 30 時間前は保持期間（1 日）を過ぎている
+
+
+def test_series_periods_and_gaps(tmp_path, engine):  # noqa: F811
+    from thoth.resources.downsample import downsample
+
+    mgr = ProcessManager(engine, tmp_path / "logs", settle=0.3)
+    app = make_apps(tmp_path, "- {id: web, kind: process, start: [sleep, '60']}\n")
+    holder = FakeHolder([app])
+    collector = ResourceCollector(engine, holder, mgr, interval=30, retention_days=7)
+    now = datetime.now(UTC)
+    _add_samples(engine, now - timedelta(days=3), 40, 30)  # 3 日前（間引かれる）
+    _add_samples(engine, now - timedelta(minutes=30), 40, 30)
+    downsample(engine, 24, now)
+    fastapi_app.dependency_overrides[get_engine] = lambda: engine
+    fastapi_app.dependency_overrides[get_registry_holder] = lambda: holder
+    fastapi_app.dependency_overrides[get_resource_collector] = lambda: collector
+    try:
+        c = TestClient(fastapi_app)
+        h1 = c.get("/api/resources/demo/web/series").json()  # 既定は 1 時間
+        assert h1["range"] == "1h" and h1["resolution_seconds"] == 30 and not h1["aggregated"]
+        assert len(h1["points"]) == 40 and h1["points"][0]["cpu_avg"] is None
+        assert h1["stats"]["cpu"]["max"] == 49.0
+
+        h24 = c.get("/api/resources/demo/web/series?range=24h").json()
+        assert h24["resolution_seconds"] == 300 and h24["aggregated"]
+        assert 3 <= len(h24["points"]) <= 5 and h24["stats"]["samples"] == 40
+
+        d7 = c.get("/api/resources/demo/web/series?range=7d").json()
+        assert d7["resolution_seconds"] == 3600
+        assert d7["stats"]["samples"] == 80  # 3 日前の間引き済みデータも含む
+        assert d7["stats"]["cpu"]["max"] == 49.0 and d7["stats"]["cpu"]["min"] == 11.0
+        assert len(d7["points"]) <= 4
+
+        assert c.get("/api/resources/demo/web/series?range=2h").status_code == 422
+        assert c.get("/api/resources/demo/nope/series").status_code == 404
+    finally:
+        fastapi_app.dependency_overrides.clear()
+
+
+def test_downsample_merges_into_existing_rollup_and_series_dedupes(engine):  # noqa: F811
+    from thoth.db.models import ResourceRollup
+    from thoth.resources.downsample import downsample, floor_bucket
+    from thoth.resources.series import build_series
+
+    now = datetime.now(UTC)
+    start = floor_bucket(now - timedelta(hours=30))
+    _add_samples(engine, start, 5, 30, cpu=10.0)  # 同じバケットの前半
+    assert downsample(engine, 24, now) == 5
+    _add_samples(engine, start + timedelta(seconds=150), 5, 30, cpu=20.0)  # 後半（足し込み）
+    assert downsample(engine, 24, now) == 5
+    with Session(engine) as ses:
+        rolls = ses.scalars(select(ResourceRollup)).all()
+    assert len(rolls) == 1 and rolls[0].samples == 10 and rolls[0].cpu_samples == 8
+
+    # 間引きと重なって同じバケットが生データにも残っていても二重に数えない
+    _add_samples(engine, start, 3, 30)
+    s = build_series(engine, "demo", "web", "7d", now)
+    assert s["stats"]["samples"] == 10
