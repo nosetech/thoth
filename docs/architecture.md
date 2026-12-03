@@ -467,3 +467,30 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 ## UI
 - `/errors`: 検知結果の各行に「AI で分析」（分析済みの行は状態バッジと「結果を見る」）。結果は cosmic-ui の `Sheet`（右側）。「AI 分析」タブに履歴（状態・機密情報ありで絞り込み）。5 秒ポーリングで状態を更新（完了・失敗は 1 回だけ読み上げ）。
 - デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。
+
+## 改善 issue の作成（#71）
+分析結果（成功し、原因の推定か対処の提案が 1 件以上あるもの）から、対象アプリのリポジトリに「改善点の検討・修正」を依頼する issue を作る（実装: `backend/thoth/ai/issue.py`、`backend/thoth/api/ai.py`、`frontend/components/ErrorsAiIssue.tsx`）。デザインは `docs/design-prompt-ui-ai-issue.md` の指示で追加したもの。
+
+- **宛先**: アプリ定義（`apps.yaml`）の `repository`（GitHub の `owner/name`。形式が不正なら読み込みエラー）。未設定のアプリでは作成できない（UI はボタンを無効にし理由を表示）。
+- **作成手段**: GitHub CLI の `gh issue create --repo <owner/name> --title <title> [--label <l>...] --body-file -`。argv・`shell=False`、本文は標準入力で渡す。作業ディレクトリは一時ディレクトリ、環境変数は最小限（`PATH` / `HOME` などと `GH_*`。Slack の Webhook などは渡さない）。認証は gh 自身のログイン状態を使い、thoth はトークンを保存しない。実行部分は `IssueCreator`（`GhIssueCreator`）に切り出し、テストではモックに差し替える。
+- **下書き**: AI は呼ばず、保存済みの分析結果からテンプレートで作る。タイトルは `[thoth] <サービス名>: <要約の 1 文目>`（80 文字まで）。本文は 概要 / 検知情報（アプリ・サービス・ルール・ファイル名・検知日時・検知行）/ 原因の推定（確度・根拠）/ 対処の提案（チェックリスト）/ AI の推定である旨の注記。
+- **機密情報**: 機密情報の検出がある分析は、検知行・根拠の抜粋を本文に入れず、種別と件数だけを書く。送信直前に、ユーザーが編集したタイトル・本文全体へ `sensitive.redact` をかける。gh のエラーメッセージも `redact` を通してから返す。
+- **重複防止**: `ai_analysis` の `issue_url` / `issue_number` / `issue_created_at`（マイグレーション `0010`）に記録する。作成はプロセス内のロックで直列化し、`issue_url` が既にあれば 409。保持期間（`ai.retention_days`）で分析が削除されても GitHub 側の issue には影響しない。
+- **失敗の種別**: `not_found`（gh が無い）/ `auth`（未ログイン・権限なし）/ `timeout` / `cli_error`。502 で `{"detail": {"kind", "message"}}` を返す。
+
+### 設定（`config.yaml` の `github`）
+`command`（既定 `gh`）、`timeout`（既定 30 秒）、`labels`（issue に付けるラベル。既定 `[]`。リポジトリに存在しないラベルを指定すると gh が失敗する）。未知キーはエラー。
+
+### API
+| メソッド・パス | 内容 |
+|---|---|
+| `GET /api/ai/analyses/{id}/issue-draft` | 下書き（`repository` / `title` / `body` / `labels` / `has_sensitive`）。作成済みは 409、成功していない・改善点が無い・`repository` 未設定は 422（`detail.reason`: `already_created` / `not_succeeded` / `no_improvements` / `no_repository`）。分析が無ければ 404 |
+| `POST /api/ai/analyses/{id}/issue` | `{"title", "body"}`（編集後）で作成（CSRF 必須）。成功は `issue_url` / `issue_number` / `issue_created_at`。作成済みは 409、作成できない分析は 422、gh の失敗は種別つきの 502 |
+
+`AnalysisOut` に `repository` / `issue_url` / `issue_number` / `issue_created_at`、`GET /api/apps` の各アプリに `repository` を含める。gh の実行は同期の `def` エンドポイント（スレッドプール）内で行い、イベントループを塞がない。
+
+### UI
+- 分析シート（`ErrorsAi.tsx`）の「対処の提案」の下に「issue を作成」（`ErrorsAiIssue.tsx` の `IssueBlock`）。作成可能なら宛先リポジトリを添え、`repository` 未設定ならボタンを無効にして理由を表示、作成済みなら「issue #n」バッジ・作成日時・「GitHub で開く」（新しいタブ）。成功以外・改善点なしの分析では出さない。
+- 確認ダイアログ（cosmic-ui の `Dialog`。`Input` / `Textarea` は #71 で `dialog` / `textarea` を取り込み）: 宛先リポジトリ・ラベル・元の分析、編集できるタイトルと本文（Markdown、文字数つき）、公開の注意書き（機密情報ありの分析なら種別と件数だけを記載している旨も）。初期フォーカスは「キャンセル」。作成中はキャンセル・Esc・外側クリックで閉じない。失敗は種別ごとの案内を出し、入力内容を残して「もう一度 GitHub に作成」できる。成功・失敗はライブリージョンで読み上げ、成功時は「GitHub で開く」にフォーカスを移す。
+- 「AI 分析」タブの履歴: issue を作成済みの行に「issue #n」バッジと「GitHub」リンク（行のボタンの外に置き、押してもシートは開かない）。
+- デザインとの差分: 成功時の「送信前に n か所を伏せ字にしました」は出さない（backend は伏せ字の件数を返さない）。下書きの検知行の行番号・ルール id は持たない（#20 と同じ）。

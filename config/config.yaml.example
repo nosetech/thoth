@@ -43,3 +43,8 @@ ai:                           # AI ログ分析（claude -p をワンショッ�
   context_lines: 200          # 検知行を含めて渡すログの最大行数
   retention_days: 30          # 分析結果の保持期間（日）
   # model: sonnet             # --model に渡す値（省略時は CLI の既定）
+
+github:                       # AI 分析から改善 issue を作る（gh issue create。認証は gh のログイン状態）
+  command: gh                 # 実行するコマンド（PATH 上の名前か絶対パス）
+  timeout: 30                 # issue 作成のタイムアウト（秒）
+  labels: []                  # 作成する issue に付けるラベル（リポジトリに存在するもの）
