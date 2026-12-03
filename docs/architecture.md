@@ -501,3 +501,14 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 - 反映: `version` を変えたら `uv sync` して backend を再起動する（frontend のコード変更・再ビルドは不要）。
 - UI（`AppShell.tsx`）: サイドバーとドロワーは「THOTH」の直下に `v0.1.0`（補助テキスト。THOTH に重ねて置き、有無でロゴ・ナビの位置が変わらない）、モバイルヘッダーは「THOTH」の右に小さく表示。サイドバー折りたたみ時は出さない。読み上げは「バージョン 0.1.0」。
 - 取得は `components/shell/useVersion.ts` がページを開いている間に 1 回だけ（定期更新の対象外。サイドバー・ヘッダー・ドロワーで共有）。取得中・取得失敗・`null` のときはバージョン表示を出さない。
+
+# リリース・配布（#69）
+
+- **配布物**: GitHub Releases の `thoth-<version>.tar.gz`（＋ `.sha256`）。対象は macOS（Apple Silicon）。中身は `SETUP.md` / `VERSION` / `LICENSE` / `.env.example` / `backend/`（ソース＋`uv.lock`。利用者が `uv sync --frozen`）/ `frontend/`（standalone ビルド済み。`server.js` を `node` で起動し、npm・ビルドは不要）/ `config/*.example` / `scripts/`。利用者固有の状態（`.env`・`config/config.yaml`・`config/apps.yaml`・`config/apps.d/`・DB・ログ）は含めない。
+- **バージョン**: 正は `backend/pyproject.toml`。`frontend/package.json` は追従し、`release.yml` がタグと 3 者の一致を検証する。
+- **ワークフロー**（`.github/workflows/release.yml`、`v*.*.*` タグの push）: validate-version → backend（ruff・pytest）/ frontend（format・lint・typecheck・test・build。standalone に含まれるネイティブモジュールを macOS 向けにするため `macos-latest` でビルド）→ package-and-release（tarball 組み立て、必須ファイルの欠落・利用者固有ファイルの混入の検査、タグが `master` 上にあることの検証、リリースノート＝タグが指すコミットの本文、`gh release create`）。`concurrency` で同じタグの二重実行を防ぐ（キャンセルしない）。
+- **`/api/*` の中継**: Route Handler が実行時に `BACKEND_URL` を読むため、ポートを変えてもビルドし直す必要はない（`rewrites` は使わない）。
+- **起動**（`dist/scripts/start.sh`）: 展開先直下の `.env`（`LAN_IP` / `TAILSCALE_IP` / `THOTH_SLACK_WEBHOOK_URL`。起動時の環境変数が優先）を読み、backend は `uv run python -m thoth.main`、frontend は `node <ROOT>/frontend/server.js`（`NODE_ENV=production`・`HOSTNAME`・`PORT`・`BACKEND_URL`）。Webhook URL は frontend の環境に渡さない。`server.js` を絶対パスで渡すのは、Next.js が設定するプロセス名が元の argv より長いと macOS の `ps` に環境変数が表示されるため。起動前検査（launchd 登録済み・起動済み・ポート使用中）は開発用と共通（`lib.sh` の `guard_start` / `check_port_free`）。
+- **常時起動**: `dist/scripts/service.sh` は前提検査（`backend/.venv`・`frontend/server.js`・`node`・`uv`）だけを定義し、本体は開発用と共通の `scripts/service_common.sh`。frontend の plist（`dist/scripts/com.nosetech.thoth.frontend.plist.example`）は `node server.js` を起動する。Webhook URL は plist に埋め込まない（backend が `.env` から読む）。
+- **引き継ぎ**（`dist/scripts/migrate.sh <旧展開先> [--with-logs] [--force]`）: 書き込む前に、旧 `config.yaml` を新バージョンのローダーで検証し、旧 DB の `alembic_version` が新バージョンの既知のリビジョンか確認する（不正・新しすぎる場合は何も書かずに停止）。`config.yaml`（並行稼働時に衝突する `instance` / ポート / `db.path` は警告のみ。新旧の `config.yaml.example` の差分をヒント表示）、アプリ定義（`apps.path` の解決先と同階層の `apps.d/*.yaml`。展開先外の絶対パスならコピーしない。コピー後に新バージョンのローダーで検証し、不正なら警告）、DB（`sqlite3 .backup`）、`.env`（権限を維持。値は出力しない）、`logs/`（`--with-logs`。PID ファイルは除く）。既存ファイルはスキップ、`--force` で `.bak-<timestamp>` に退避。旧展開先は変更しない。
+- **リリース準備**: `.claude/skills/release-prepare`（`disable-model-invocation: true`）。`release/v<version>` → `master` 宛 PR まで。手順と `dist/` の対応表は `CONTRIBUTING.md`。

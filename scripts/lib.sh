@@ -50,3 +50,32 @@ check_port_free() {
     exit 1
   fi
 }
+
+# 起動前の検査(start.sh 共通)。launchd 登録済み・起動済みならエラー終了する。引数: サービス名
+guard_start() {
+  if [ "$(uname)" = Darwin ] && service_loaded "$1"; then
+    echo "$1 は launchd(常時起動)に登録されています。scripts/service.sh stop か uninstall を実行してください" >&2
+    exit 1
+  fi
+  if is_running "$1"; then
+    echo "$1 は既に起動しています(pid $(cat "$(pid_file "$1")"))。先に scripts/stop.sh を実行してください" >&2
+    exit 1
+  fi
+}
+
+# リポジトリ(展開先)直下の .env を読み込んで export する(配布版の start.sh / service.sh が使う)。
+# 起動時に設定済みの環境変数は .env より優先する。値はログ・出力に出さない。
+load_env_file() {
+  local f="$ROOT/.env" name preset=()
+  [ -f "$f" ] || return 0
+  for name in LAN_IP TAILSCALE_IP THOTH_SLACK_WEBHOOK_URL; do
+    if [ -n "${!name+x}" ]; then preset+=("$name=${!name}"); fi
+  done
+  set -a
+  # shellcheck disable=SC1090
+  source "$f"
+  set +a
+  if [ ${#preset[@]} -gt 0 ]; then
+    for name in "${preset[@]}"; do export "${name%%=*}=${name#*=}"; done
+  fi
+}

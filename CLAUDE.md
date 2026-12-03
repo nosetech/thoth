@@ -25,6 +25,7 @@ thoth: ローカルPCのWebアプリを管理・監視するアプリ。設計�
 - AI 分析からの改善 issue（#71）: アプリの `repository`（`owner/name`）宛てに `gh issue create`（argv・本文は標準入力。認証は gh のログイン状態）で作る。下書きはテンプレート、送信前に人が確認・編集し、送信直前に `sensitive.redact`。`GET /api/ai/analyses/{id}/issue-draft`・`POST /api/ai/analyses/{id}/issue`（CSRF 必須。1 分析 1 件）。設定は `config.yaml` の `github`。詳細は `docs/architecture.md`「改善 issue の作成（#71）」。
 - バージョン表示（#68）: `GET /api/version`（`pyproject.toml` の `version` を `importlib.metadata` で返す。取得できなければ `null`）。サイドバーの THOTH の下・モバイルヘッダーの THOTH の横に表示。詳細は `docs/architecture.md`「バージョン表示（#68）」。
 - 自動再起動（#13）: サービスの `auto_restart` を指定したものだけ。手動停止したものは再起動しない。`GET /api/auto-restart` で状況を返す。詳細は `docs/architecture.md`「自動再起動（#13）」。
+- リリース・配布（#69）: `v*.*.*` タグの push で `.github/workflows/release.yml` が tarball（backend はソース＋`uv.lock`、frontend は macOS でビルドした standalone）を GitHub Releases に公開する。配布専用ファイルは `dist/`（開発用との対応は `CONTRIBUTING.md`）、launchd 制御の本体は `scripts/service_common.sh` で開発用と共通。リリース準備は `/release-prepare <version>`（`master` 宛 PR まで。マージ・タグ付けは人間）。旧バージョンからの引き継ぎは `dist/scripts/migrate.sh`。詳細は `docs/architecture.md`「リリース・配布（#69）」。
 
 ## 画面デザインの実装ルール
 

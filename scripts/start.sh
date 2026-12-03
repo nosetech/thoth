@@ -11,16 +11,7 @@ mkdir -p "$LOG_DIR"
 MODE="${THOTH_FRONTEND_MODE:-start}"
 case "$MODE" in start | dev) ;; *) echo "THOTH_FRONTEND_MODE は start か dev を指定してください: $MODE" >&2; exit 1 ;; esac
 
-for svc in backend frontend; do
-  if [ "$(uname)" = Darwin ] && service_loaded "$svc"; then
-    echo "$svc は launchd(常時起動)に登録されています。scripts/service.sh stop か uninstall を実行してください" >&2
-    exit 1
-  fi
-  if is_running "$svc"; then
-    echo "$svc は既に起動しています(pid $(cat "$(pid_file "$svc")"))。先に scripts/stop.sh を実行してください" >&2
-    exit 1
-  fi
-done
+for svc in backend frontend; do guard_start "$svc"; done
 
 # 使用中のポートはエラー終了する(バックグラウンド起動後に失敗に気づけないため、先に検査する)
 check_port_free backend 127.0.0.1 "$BACKEND_PORT"
