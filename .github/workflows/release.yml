@@ -19,10 +19,13 @@ jobs:
       version: ${{ steps.v.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - id: v
         env:
           TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           version="${TAG#v}"
           py=$(grep -E '^version = ' backend/pyproject.toml | head -n1 | sed -E 's/version = "(.*)"/\1/')
           js=$(node -p "require('./frontend/package.json').version")
@@ -32,6 +35,28 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+      # ビルドより前に、タグが正しいリリースコミットを指しているかを検証する
+      - name: タグがリリースコミット(master 上・merge commit でない)を指していることを検証する
+        env:
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          git fetch origin master
+          commit="$(git rev-parse "${TAG}^{commit}")"
+          git merge-base --is-ancestor "$commit" origin/master \
+            || { echo "::error::タグが master 上のコミットを指していません"; exit 1; }
+          # merge commit だと本文が PR タイトルだけになり、誤ったリリースノートになるため拒否する
+          parents="$(git rev-list --parents -n1 "$commit" | wc -w)"
+          [ "$parents" -eq 2 ] \
+            || { echo "::error::タグが merge commit を指しています。リリース PR は squash merge でマージしてください"; exit 1; }
+          subject="$(git log -1 --format=%s "$commit")"
+          case "$subject" in
+            "v${VERSION} リリース"*) ;;
+            *) echo "::error::タグが指すコミットの件名が「v${VERSION} リリース」で始まっていません: $subject"; exit 1 ;;
+          esac
+          git log -1 --format=%b "$commit" | grep -q '[^[:space:]]' \
+            || { echo "::error::タグが指すコミットの本文(変更点サマリ)が空です"; exit 1; }
 
   backend:
     needs: validate-version
@@ -42,8 +67,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      # dist/scripts/migrate.sh のテスト(test_dist_migrate.py)が sqlite3 コマンドを使う
-      - run: command -v sqlite3 || (sudo apt-get update && sudo apt-get install -y sqlite3)
+      - run: uv lock --check   # uv.lock がバージョン更新に追従しているか
       - run: uv sync --frozen
       - run: uv run ruff format --check .
       - run: uv run ruff check .
@@ -76,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           test -f .next/standalone/server.js || { echo "::error::.next/standalone/server.js がありません"; exit 1; }
-          if find .next/standalone/node_modules -name '*linux*.node' | grep -q .; then
+          if [ -n "$(find .next/standalone/node_modules -name '*linux*.node' -print -quit)" ]; then
             echo "::error::Linux 向けのネイティブモジュールが含まれています"; exit 1
           fi
           mkdir -p ../pkg/frontend
@@ -147,24 +171,14 @@ jobs:
           for f in .env config/config.yaml config/apps.yaml config/apps.d backend/.env data logs backend/data backend/logs; do
             [ ! -e "$pkg/$f" ] || { echo "::error::利用者固有のファイルが含まれています: $f"; exit 1; }
           done
-          if find "$pkg" -name '*.db' -o -name '*.db-wal' -o -name '*.pid' | grep -q .; then
-            echo "::error::DB・PID ファイルが含まれています"; exit 1
-          fi
+          found="$(find "$pkg" \( -name '.env' -o -name '.env.*' ! -name '.env.example' \
+            -o -name '*.db' -o -name '*.db-wal' -o -name '*.db-shm' -o -name '*.sqlite*' -o -name '*.pid' \) -print -quit)"
+          [ -z "$found" ] || { echo "::error::.env・DB・PID ファイルが含まれています: $found"; exit 1; }
           tar -czf "$pkg.tar.gz" "$pkg"
           sha256sum "$pkg.tar.gz" > "$pkg.tar.gz.sha256"
           tar -tzf "$pkg.tar.gz" | sed -n '1,200p' | grep -v '/node_modules/' || true
-      - name: タグが master 上にあることを検証する
-        run: |
-          git fetch origin master
-          git merge-base --is-ancestor "${TAG}^{commit}" origin/master \
-            || { echo "::error::タグが master 上のコミットを指していません"; exit 1; }
-      - name: リリースノートを作る(タグが指す master コミットの本文)
-        run: |
-          git log -1 --format=%b "${TAG}^{commit}" > release-notes.md
-          if ! grep -q '[^[:space:]]' release-notes.md; then
-            echo "::error::タグが指すコミットの本文が空です(変更点サマリのコミットにタグを付けてください)"
-            exit 1
-          fi
+      - name: リリースノートを作る(タグが指す master コミットの本文。validate-version で検証済み)
+        run: git log -1 --format=%b "${TAG}^{commit}" > release-notes.md
       - name: GitHub Release を公開する
         run: |
           gh release create "$TAG" \

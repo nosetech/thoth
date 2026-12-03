@@ -12,8 +12,8 @@
 ## リリース手順
 
 1. Claude Code で `/release-prepare <version>`（`.claude/skills/release-prepare`）を実行する。`release/v<version>` を作り、バージョン更新（`backend/pyproject.toml` が正、`frontend/package.json`・各ロックファイルは追従）・`dist/` の最新化確認・変更点サマリのコミット・`master` 宛 PR の作成までを行う。
-2. 人間が PR をレビューして `master` にマージする（squash merge の場合は、コミット本文が変更点サマリになっていること）。
-3. `git checkout master && git pull && git tag v<version> && git push origin v<version>`。タグの push で `.github/workflows/release.yml` が起動し、バージョン一致の検証・backend / frontend の検査・ビルド・tarball（`thoth-<version>.tar.gz`）と sha256 の作成・GitHub Release の公開を行う。リリースノートはタグが指す `master` コミットの本文（空なら失敗）。
+2. 人間が PR をレビューして `master` に **squash merge** する。マージ画面で件名を `v<version> リリース (#<PR番号>)`、本文を変更点サマリに編集する（squash の既定の本文は全コミットのメッセージの羅列になるため）。merge commit でマージしたコミットにタグを付けると `release.yml` が失敗する。
+3. `git checkout master && git pull && git tag v<version> && git push origin v<version>`。タグの push で `.github/workflows/release.yml` が起動し、タグの検証（バージョン一致・`master` 上・merge commit でない・件名が `v<version> リリース` で始まる・本文が空でない）、backend / frontend の検査・ビルド、tarball（`thoth-<version>.tar.gz`）と sha256 の作成、GitHub Release の公開を行う。リリースノートはタグが指すコミットの本文。
 4. `master` を `develop` にマージする（PR 経由）。
 
 ## `dist/` と開発用ファイルの対応

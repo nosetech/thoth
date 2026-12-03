@@ -1,7 +1,7 @@
 # thoth 設定ファイル（配布版）。cp config/config.yaml.example config/config.yaml で作成する。
 # config.yaml は tarball に含まれず、新バージョンへは scripts/migrate.sh で引き継ぐ。
 # 記載のない項目は既定値で動く。変更の反映には再起動が必要（常時起動の場合は scripts/service.sh restart）。
-# 旧バージョンと並行稼働する場合は、instance / backend.port / frontend.port / db.path をバージョンごとに変える。
+# 旧バージョンと並行稼働する場合は、instance / backend.port / frontend.port / db.path / log.dir をバージョンごとに変える。
 instance: default
 
 backend:

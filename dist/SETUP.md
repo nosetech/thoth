@@ -9,7 +9,6 @@ thoth は認証を持たず、登録したアプリの起動・停止やログ�
 - Apple Silicon の Mac（frontend は macOS arm64 でビルドしている）
 - Python 3.11 以上と [uv](https://docs.astral.sh/uv/)
 - Node.js 22 以上（frontend はビルド済みのため `npm` やビルドは不要）
-- `sqlite3`（新バージョンへの更新時に使う。macOS に標準で入っている）
 
 ## 1. 展開と依存の導入
 
@@ -41,7 +40,8 @@ cp .env.example .env && chmod 600 .env             # frontend の公開先IP・S
 
 - `LAN_IP` と `TAILSCALE_IP` を両方指定すると起動時エラーになります（どちらか一方だけ指定）。どちらも未指定なら `127.0.0.1`（ローカルのみ）で待ち受けます。`0.0.0.0` は使いません。
 - backend は常に `127.0.0.1` で待ち受けます。ブラウザは frontend のポートだけにアクセスし、`/api/*` は frontend が backend へ中継します（ポートを変えてもビルドし直す必要はありません）。
-- Webhook URL はログ・画面に出力しません。`.env` の権限は `600` を推奨します。
+- Webhook URL はログ・画面に出力せず、thoth が起動する管理対象アプリにも渡しません。`.env` の権限は `600` を推奨します。
+- `.env` はシェルとして実行せず、`KEY=VALUE` の行だけを読みます（値は `"..."` / `'...'` で囲んでもよい）。
 
 ## 3. 起動・停止
 
@@ -68,7 +68,7 @@ scripts/service.sh uninstall   # 停止して登録を解除
 
 - `install` は **ログイン項目（`~/Library/LaunchAgents/com.nosetech.thoth.<instance>.*.plist`）を変更**します。
 - `scripts/start.sh` とは併用できません。起動中は先に `scripts/stop.sh` を実行してください（登録中は `start.sh` が拒否します）。
-- frontend の bind 先は `install` / `restart` 時の `.env`（`LAN_IP` / `TAILSCALE_IP`）で決まり、plist に埋め込まれます。Webhook URL は plist に埋め込まず、backend が `.env` から読みます。
+- frontend の bind 先は `install` / `restart` 時の `.env`（`LAN_IP` / `TAILSCALE_IP`）で決まり、plist に埋め込まれます（backend の plist にも、管理対象アプリの起動モード用に埋め込みます）。Webhook URL は plist に埋め込まず、backend が `.env` から読みます。
 - `node` / `uv` のパス（nvm・volta 等のバージョン付きパス）は plist に埋め込まれます。更新・移動したら `restart` で作り直してください。
 
 ## 5. 新バージョンへの更新（マイグレーション）
@@ -85,11 +85,13 @@ cd thoth-<新version>
 | --- | --- |
 | `config/config.yaml` | 新バージョンの設定として検証してコピー（不正なら何も書き込まずに停止）。追加・削除された設定項目をヒント表示 |
 | `config/apps.yaml` と `config/apps.d/*.yaml` | コピー。`config.yaml` の `apps.path` が展開先の外（絶対パス）を指す場合は、新旧で同じファイルを使うためコピーしない |
-| DB（`db.path`） | `sqlite3 .backup` でコピー（旧バージョン稼働中でも可）。旧 DB のスキーマが新バージョンより新しい場合は何も書き込まずに停止 |
+| DB（`db.path`） | SQLite のオンラインバックアップでコピー（旧バージョン稼働中でも可）。旧 DB のスキーマが新バージョンより新しい・読み取れない場合は何も書き込まずに停止 |
 | `.env` | 権限を保ってコピー。値は出力しない |
 | `logs/` | `--with-logs` のときのみ（PID ファイルは除く） |
 
-- 新展開先に同名ファイルがあればスキップします。`--force` で `<file>.bak-<timestamp>` に退避して上書きします。何度実行しても安全です。
-- 旧展開先は変更・削除しません。
-- 旧バージョンと並行稼働する場合は、新側の `config/config.yaml` で `instance` / `backend.port` / `frontend.port` / `db.path` を変更してください（自動では書き換えません）。
+- 新展開先に同名ファイルがあればスキップします。`--force` で `<file>.bak-<timestamp>` に退避して上書きします（DB は `-wal` / `-shm` も一緒に退避）。何度実行しても安全です。
+- 新バージョンを起動する前に実行してください（新バージョンが `start.sh` で起動中なら停止します）。旧展開先は変更・削除しません。
+- `db.path` / `log.dir` を絶対パスにしていて新旧が同じ場所を指す場合は、何も書き込まずに停止します。先に新側の `config/config.yaml` を用意して値を変えてから実行してください。
+- 旧バージョンと並行稼働する場合は、新側の `config/config.yaml` で `instance` / `backend.port` / `frontend.port` / `db.path` / `log.dir` を変更してください（自動では書き換えません）。
+- 引き継ぐのは展開先の `config/config.yaml` です。`THOTH_CONFIG` で別の場所の設定ファイルを使っている場合、そのファイルは引き継ぎの対象外です（新バージョンでも同じ `THOTH_CONFIG` を指定してください）。
 - 移行後、旧バージョンで `scripts/stop.sh`、新バージョンで `scripts/start.sh` を実行します。常時起動している場合は、旧展開先で `scripts/service.sh uninstall`、新展開先で `scripts/service.sh install` を実行します（`instance` が同じだと登録名が同じなので、旧サービスを上書きします）。

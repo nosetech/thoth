@@ -25,15 +25,19 @@ refuse_if_manual_running() {
 
 # テンプレートの __KEY__ を値(XMLエスケープ済み)で置換して plist を生成する
 render_plist() {
-  local svc=$1 node_dir path extra=""
+  local svc=$1 node_dir path extra="" name val
   node_dir="$(dirname "$(command -v node)")"
   path="$node_dir:$(dirname "$(command -v uv)"):/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-  if [ -n "${THOTH_CONFIG:-}" ]; then
-    local cfg=${THOTH_CONFIG//&/&amp;}; cfg=${cfg//</&lt;}; cfg=${cfg//>/&gt;}
-    extra="
-    <key>THOTH_CONFIG</key>
-    <string>$cfg</string>"
-  fi
+  # backend の追加の環境変数(__EXTRA_ENV__ は backend のテンプレートにのみある)。
+  # LAN_IP / TAILSCALE_IP は管理対象アプリの起動モード(lan / vpn)の ${LAN_IP} などの展開に使う
+  # (start.sh で起動した場合と揃える)。秘密情報(Webhook URL)は plist に入れない。
+  for name in THOTH_CONFIG LAN_IP TAILSCALE_IP; do
+    [ -n "${!name:-}" ] || continue
+    val=${!name//&/&amp;}; val=${val//</&lt;}; val=${val//>/&gt;}
+    extra="$extra
+    <key>$name</key>
+    <string>$val</string>"
+  done
   python3 -I - "$ROOT/scripts/com.nosetech.thoth.$svc.plist.example" "$(plist_path "$svc")" \
     "LABEL=$(service_label "$svc")" "ROOT=$ROOT" "PATH=$path" "NODE=$(command -v node)" \
     "LOG_FILE=$LOG_DIR/$svc.log" "FRONTEND_HOST=$FRONTEND_HOST" "FRONTEND_PORT=$FRONTEND_PORT" \

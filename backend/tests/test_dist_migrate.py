@@ -13,10 +13,7 @@ REPO = Path(__file__).resolve().parents[2]
 BACKEND = REPO / "backend"
 MIGRATE = REPO / "dist" / "scripts" / "migrate.sh"
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("sqlite3") is None or shutil.which("uv") is None,
-    reason="sqlite3 と uv が必要",
-)
+pytestmark = pytest.mark.skipif(shutil.which("uv") is None, reason="uv が必要")
 
 APPS_YAML = """\
 apps:
@@ -252,3 +249,55 @@ def test_config_hint_from_examples(deploys):
     assert "追加された項目(未設定なら既定値): ai.timeout" in r.stdout
     assert "無くなった項目: removed_section" in r.stdout
     assert "backend.port" not in r.stdout
+
+
+def test_force_backs_up_db_with_wal(deploys):
+    old, new = deploys
+    _make_db(new / "data" / "thoth.db", _head_revision())
+    (new / "data" / "thoth.db-wal").write_text("wal", encoding="utf-8")
+    (new / "data" / "thoth.db-shm").write_text("shm", encoding="utf-8")
+    r = _run(new, old, "--force")
+    assert r.returncode == 0, r.stderr
+    backups = sorted(p.name for p in (new / "data").glob("thoth.db.bak-*"))
+    assert len(backups) == 3  # DB 本体と -wal / -shm を同じ名前で退避する
+    assert any(b.endswith("-wal") for b in backups) and any(b.endswith("-shm") for b in backups)
+    assert not (new / "data" / "thoth.db-wal").exists()
+
+
+def test_absolute_db_path_same_file_stops_before_writing(deploys, tmp_path):
+    old, new = deploys
+    shared = tmp_path / "shared.db"
+    _make_db(shared, _head_revision())
+    (old / "config" / "config.yaml").write_text(f"db:\n  path: {shared}\n", encoding="utf-8")
+    r = _run(new, old)
+    assert r.returncode != 0
+    assert "同じファイル" in r.stderr
+    assert not (new / "config" / "config.yaml").exists()
+    assert not (new / ".env").exists()
+
+
+def test_unreadable_old_db_stops(deploys):
+    old, new = deploys
+    (old / "data" / "thoth.db").write_bytes(b"not a sqlite database" * 100)
+    r = _run(new, old)
+    assert r.returncode != 0
+    assert "読み取れません" in r.stderr
+    assert not (new / "config" / "config.yaml").exists()
+
+
+def test_new_running_stops(deploys):
+    old, new = deploys
+    (new / "logs").mkdir()
+    (new / "logs" / "thoth.old.backend.pid").write_text(str(os.getpid()), encoding="utf-8")
+    r = _run(new, old)
+    assert r.returncode != 0
+    assert "起動中" in r.stderr
+    assert not (new / "config" / "config.yaml").exists()
+
+
+def test_skipped_config_has_no_same_value_warning(deploys):
+    old, new = deploys
+    (new / "config" / "config.yaml").write_text("instance: keep\n", encoding="utf-8")
+    r = _run(new, old)
+    assert r.returncode == 0, r.stderr
+    assert "並行稼働" not in r.stderr

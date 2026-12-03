@@ -29,8 +29,8 @@ OLD="$(cd "$OLD_ARG" && pwd -P)"
 NEW="$(cd "$NEW" && pwd -P)"
 [ "$OLD" != "$NEW" ] || die "旧展開先と新展開先が同じです: $OLD"
 [ -d "$OLD/backend" ] || die "旧展開先に backend/ がありません(thoth の展開先ではありません): $OLD"
-command -v sqlite3 >/dev/null || die "sqlite3 が見つかりません"
 command -v uv >/dev/null || die "uv が見つかりません"
+[ -d "$NEW/backend/.venv" ] || [ -n "${UV_PROJECT_ENVIRONMENT:-}" ] || die "新展開先の backend の依存が未導入です。先に (cd backend && uv sync --frozen) を実行してください"
 
 # 新展開先に同名ファイルがあるか判定し、あれば(--force なら退避して)書き込み可否を返す。
 # 戻り値 0=書き込んでよい / 1=スキップ
@@ -47,7 +47,7 @@ prepare_dest() {
 }
 
 # 新バージョンの backend で Python を実行する(設定の検証は新バージョンのローダーに任せる)
-py() { (cd "$NEW/backend" && uv run --quiet python -I "$@"); }
+py() { (cd "$NEW/backend" && uv run --frozen --quiet python -I "$@"); }
 
 # 設定値を取り出す(1行目 db.path / 2行目 log.dir / 3行目 apps.path(未指定なら空))。
 # 引数の設定ファイルが空なら既定値。不正な設定は失敗する。
@@ -70,7 +70,7 @@ norm() { python3 -I -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "$1
 abs_under() { case "$2" in /*) norm "$2" ;; *) norm "$1/backend/$2" ;; esac; }
 DEFAULT_APPS_PATH="../config/apps.yaml"
 
-# ---- 事前確認(何も書き込む前に、旧の設定と旧DBのスキーマが新バージョンで扱えるか確認する) ----
+# ---- 事前確認(何も書き込む前に、新バージョンで扱えるか・書き込み先が安全かを確認する) ----
 OLD_CFG="$OLD/config/config.yaml"
 NEW_CFG="$NEW/config/config.yaml"
 OLD_PATHS="$(read_paths "$([ -f "$OLD_CFG" ] && echo "$OLD_CFG")")" \
@@ -78,9 +78,57 @@ OLD_PATHS="$(read_paths "$([ -f "$OLD_CFG" ] && echo "$OLD_CFG")")" \
 OLD_DB="$(abs_under "$OLD" "$(sed -n 1p <<<"$OLD_PATHS")")"
 OLD_LOG="$(abs_under "$OLD" "$(sed -n 2p <<<"$OLD_PATHS")")"
 OLD_APPS_RAW="$(sed -n 3p <<<"$OLD_PATHS")"
+
+# 移行後に新バージョンが使う config.yaml(旧をコピーするなら旧、新の既存を残すなら新の既存)
+if [ -f "$OLD_CFG" ] && { [ "$FORCE" = 1 ] || [ ! -f "$NEW_CFG" ]; }; then
+  EFFECTIVE_CFG="$OLD_CFG"
+elif [ -f "$NEW_CFG" ]; then
+  EFFECTIVE_CFG="$NEW_CFG"
+else
+  EFFECTIVE_CFG=""
+fi
+NEW_PATHS="$(read_paths "$EFFECTIVE_CFG")" || die "新の config.yaml が不正です: $NEW_CFG"
+NEW_DB="$(abs_under "$NEW" "$(sed -n 1p <<<"$NEW_PATHS")")"
+NEW_LOG="$(abs_under "$NEW" "$(sed -n 2p <<<"$NEW_PATHS")")"
+NEW_APPS_RAW="$(sed -n 3p <<<"$NEW_PATHS")"
+
+# db.path / log.dir が絶対パスのままだと、新旧が同じファイルを指して上書きしてしまう
+if [ -f "$OLD_DB" ] && [ "$OLD_DB" = "$NEW_DB" ]; then
+  die "移行元と移行先のDBが同じファイルです(db.path が絶対パスです)。新の config/config.yaml を用意して db.path を変えてから再実行してください: $NEW_DB"
+fi
+if [ "$WITH_LOGS" = 1 ] && [ -d "$OLD_LOG" ] && [ "$OLD_LOG" = "$NEW_LOG" ]; then
+  die "移行元と移行先のログディレクトリが同じです(log.dir が絶対パスです): $NEW_LOG"
+fi
+
+# 新バージョンが起動中だと DB の上書き・退避で書き込み中のデータを壊すため、停止してから実行させる
+for f in "$NEW_LOG"/thoth.*.pid; do
+  [ -f "$f" ] || continue
+  pid="$(cat "$f" 2>/dev/null || true)"
+  case "$pid" in '' | *[!0-9]*) continue ;; esac
+  if kill -0 "$pid" 2>/dev/null; then
+    die "新バージョンが起動中です(pid $pid)。新展開先で scripts/stop.sh を実行してから再実行してください"
+  fi
+done
+
+# 旧DBのスキーマ(alembic_version)。読めない場合は停止する(テーブルが無い場合は "-")
 STATE=none REV=""
 if [ -f "$OLD_DB" ]; then
-  REV="$(sqlite3 "file:$OLD_DB?mode=ro" "SELECT version_num FROM alembic_version" 2>/dev/null | head -n1 || true)"
+  REV="$(py -c '
+import sqlite3
+import sys
+from urllib.parse import quote
+con = sqlite3.connect("file:" + quote(sys.argv[1]) + "?mode=ro", uri=True)
+try:
+    sql = "SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?"
+    if not con.execute(sql, ("table", "alembic_version")).fetchone():
+        print("-")
+    else:
+        row = con.execute("SELECT version_num FROM alembic_version").fetchone()
+        print(row[0] if row else "-")
+finally:
+    con.close()
+' "$OLD_DB")" || die "旧DBを読み取れません(壊れている・権限がない可能性があります): $OLD_DB"
+  [ "$REV" != "-" ] || REV=""
   if [ -n "$REV" ]; then
     STATE="$(py -c '
 import sys
@@ -106,8 +154,8 @@ if [ -f "$OLD_CFG" ]; then
   if prepare_dest "$NEW_CFG"; then
     cp -p "$OLD_CFG" "$NEW_CFG"
     echo "  コピーしました: $NEW_CFG"
+    warn "instance / backend.port / frontend.port / db.path / log.dir は旧バージョンと同じ値です。旧バージョンと並行稼働する場合は、$NEW_CFG でこれらを変更してください(自動では書き換えません)"
   fi
-  warn "instance / backend.port / frontend.port / db.path は旧バージョンと同じ値です。旧バージョンと並行稼働する場合は、$NEW_CFG でこれらを変更してください(自動では書き換えません)"
   # 設定項目の差分ヒント。旧と新の config.yaml.example を比べ、追加・削除された項目を表示する
   # (旧の example が無い場合は、新の example にあって config.yaml に無いセクションを表示する)。
   # 未知のキーは上の検証で新バージョンの設定ローダーがエラーにする。
@@ -140,12 +188,6 @@ else:
 else
   echo "  旧の config.yaml がないためスキップ(既定値で動きます): $OLD_CFG"
 fi
-
-NEW_PATHS="$(read_paths "$([ -f "$NEW_CFG" ] && echo "$NEW_CFG")")" \
-  || die "新の config.yaml が不正です: $NEW_CFG"
-NEW_DB="$(abs_under "$NEW" "$(sed -n 1p <<<"$NEW_PATHS")")"
-NEW_LOG="$(abs_under "$NEW" "$(sed -n 2p <<<"$NEW_PATHS")")"
-NEW_APPS_RAW="$(sed -n 3p <<<"$NEW_PATHS")"
 
 # ---- アプリ定義(apps.yaml と同階層の apps.d/*.yaml) ----
 echo "[apps]"
@@ -196,16 +238,29 @@ fi
 echo "[db]"
 if [ -f "$OLD_DB" ]; then
   mkdir -p "$(dirname "$NEW_DB")"
-  [ "$(norm "$OLD_DB")" != "$(norm "$NEW_DB")" ] \
-    || die "移行元と移行先のDBが同じファイルです(db.path が絶対パスのままの可能性があります。新の config.yaml の db.path を変更してください): $NEW_DB"
   case "$STATE" in
     older) echo "  旧DBのスキーマ: $REV(新バージョンの起動時に自動で最新へ更新されます)" ;;
     same) echo "  旧DBのスキーマ: $REV(最新です)" ;;
     none) warn "旧DBに alembic_version がありません。スキーマの確認をスキップします" ;;
   esac
   if prepare_dest "$NEW_DB"; then
-    rm -f "$NEW_DB-wal" "$NEW_DB-shm"
-    sqlite3 "file:$OLD_DB?mode=ro" ".backup '$NEW_DB'"
+    # WAL モードの未反映分(-wal / -shm)も DB 本体と同じ名前で退避する(消すと退避した DB が不完全になる)
+    for ext in -wal -shm; do
+      if [ -e "$NEW_DB$ext" ]; then mv "$NEW_DB$ext" "$NEW_DB.bak-$STAMP$ext"; fi
+    done
+    # SQLite のオンラインバックアップ(sqlite3 の .backup と同じ仕組み。旧バージョン稼働中でも整合したコピーになる)
+    py -c '
+import sqlite3
+import sys
+from urllib.parse import quote
+src = sqlite3.connect("file:" + quote(sys.argv[1]) + "?mode=ro", uri=True)
+dst = sqlite3.connect(sys.argv[2])
+try:
+    src.backup(dst)
+finally:
+    dst.close()
+    src.close()
+' "$OLD_DB" "$NEW_DB" || die "DB のコピーに失敗しました: $OLD_DB"
     echo "  コピーしました: $NEW_DB"
   fi
 else
@@ -233,7 +288,6 @@ fi
 echo "[logs]"
 if [ "$WITH_LOGS" = 1 ]; then
   if [ -d "$OLD_LOG" ]; then
-    [ "$(norm "$OLD_LOG")" != "$(norm "$NEW_LOG")" ] || die "移行元と移行先のログディレクトリが同じです: $NEW_LOG"
     while IFS= read -r -d '' f; do
       rel="${f#"$OLD_LOG"/}"
       mkdir -p "$NEW_LOG/$(dirname "$rel")"

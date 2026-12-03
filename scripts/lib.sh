@@ -63,19 +63,27 @@ guard_start() {
   fi
 }
 
-# リポジトリ(展開先)直下の .env を読み込んで export する(配布版の start.sh / service.sh が使う)。
-# 起動時に設定済みの環境変数は .env より優先する。値はログ・出力に出さない。
+# 展開先直下の .env から frontend の公開先(LAN_IP / TAILSCALE_IP)だけを読み込んで export する
+# (配布版の start.sh / service.sh が使う)。起動時に設定済みの環境変数は .env より優先する。
+# .env は source せず(シェルとして実行しない)、KEY=VALUE の行だけを解釈する。
+# THOTH_SLACK_WEBHOOK_URL などの秘密情報は export しない(backend が .env から直接読む。
+# export すると thoth が起動する管理対象アプリやヘルスチェックの環境にまで渡ってしまう)。
 load_env_file() {
-  local f="$ROOT/.env" name preset=()
+  local f="$ROOT/.env" line key value lan="" ts=""
   [ -f "$f" ] || return 0
-  for name in LAN_IP TAILSCALE_IP THOTH_SLACK_WEBHOOK_URL; do
-    if [ -n "${!name+x}" ]; then preset+=("$name=${!name}"); fi
-  done
-  set -a
-  # shellcheck disable=SC1090
-  source "$f"
-  set +a
-  if [ ${#preset[@]} -gt 0 ]; then
-    for name in "${preset[@]}"; do export "${name%%=*}=${name#*=}"; done
-  fi
+  local re='^[[:space:]]*(export[[:space:]]+)?(LAN_IP|TAILSCALE_IP)[[:space:]]*=[[:space:]]*(.*)$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ $re ]] || continue
+    key=${BASH_REMATCH[2]} value=${BASH_REMATCH[3]}
+    case "$value" in
+      \"*) value=${value:1} value=${value%%\"*} ;; # 引用符で囲んだ値(後ろのコメントは無視)
+      \'*) value=${value:1} value=${value%%\'*} ;;
+      \#*) value="" ;;
+      *) value="${value%%[[:space:]]#*}" ;; # 行末コメント
+    esac
+    value="${value%"${value##*[![:space:]]}"}" # 末尾の空白
+    if [ "$key" = LAN_IP ]; then lan=$value; else ts=$value; fi
+  done <"$f"
+  if [ -z "${LAN_IP+x}" ] && [ -n "$lan" ]; then export LAN_IP="$lan"; fi
+  if [ -z "${TAILSCALE_IP+x}" ] && [ -n "$ts" ]; then export TAILSCALE_IP="$ts"; fi
 }

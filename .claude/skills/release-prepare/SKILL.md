@@ -34,12 +34,13 @@ thoth のリリース準備を行ってください: 新バージョン `$ARGUME
 
 6. **変更点サマリのコミット**
    - 前バージョンタグ(なければ最初のコミット)から `origin/develop` までの変更を `git log` で確認し、日本語で要約する(機能追加 / 修正 / その他。PR 番号付き)。
-   - `v<version> リリース` を 1 行目、変更点サマリを本文にした**コミットを 1 つだけ**作る。この本文がそのまま GitHub Release のリリースノート(タグが指す `master` コミットの本文)になる。PR 本文の先頭にも同じサマリを載せ、`master` へのマージは「PR 本文がコミット本文になる squash merge」を推奨する。
+   - `v<version> リリース` を 1 行目、変更点サマリを本文にした**コミットを 1 つだけ**作る。PR 本文の先頭にも同じサマリを載せる。
+   - `master` へは **squash merge** でマージする(merge commit は `release.yml` が拒否する)。squash 後のコミットの本文がそのまま GitHub Release のリリースノートになり、`release.yml` は件名が `v<version> リリース` で始まること・本文が空でないことを検証する。リポジトリの squash の既定メッセージは「全コミットのメッセージの羅列」なので、マージ時に件名を `v<version> リリース (#<PR番号>)`、本文を変更点サマリに編集してもらう(PR 本文の手順に書く)。
 
 7. **`master` 宛 PR の作成**
-   - `git push -u origin release/v<version>` 後、`gh pr create --base master --head release/v<version>` で PR を作る(リリース PR だけは `master` 宛。`CONTRIBUTING.md` 参照)。
+   - `git push -u origin release/v<version>` 後、`gh pr create --base master --head release/v<version> --title "v<version> リリース"` で PR を作る(リリース PR だけは `master` 宛。`CONTRIBUTING.md` 参照)。
    - PR 本文: 変更点サマリ、確認してほしい事項(`dist/` の差分で判断を保留したものなど)、マージ後の手順:
-     1. 人間がレビューして `master` にマージする(squash merge の場合は、コミット本文が変更点サマリになっていることを確認する)
+     1. 人間がレビューして `master` に **squash merge** する。マージ画面で件名を `v<version> リリース (#<PR番号>)`、本文を変更点サマリ(リリースノートになる)に編集する
      2. `git checkout master && git pull && git tag v<version> && git push origin v<version>`(これで `release.yml` が起動する)
      3. GitHub Release の tarball と sha256 を確認する(必要なら展開して `SETUP.md` の手順で起動を確認する)
      4. `master` を `develop` にマージする(PR 経由)

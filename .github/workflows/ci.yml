@@ -37,8 +37,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      # dist/scripts/migrate.sh のテスト(test_dist_migrate.py)が sqlite3 コマンドを使う
-      - run: command -v sqlite3 || (sudo apt-get update && sudo apt-get install -y sqlite3)
       - run: uv sync --frozen
       - run: uv run ruff format --check .
       - run: uv run ruff check .
