@@ -19,6 +19,7 @@ import {
 import { Spinner, fmtTime } from "@/components/apps/parts";
 import { ShellStatusProvider, useShellStatus } from "@/components/shell/ShellStatus";
 import { useUnackErrors } from "@/components/shell/useUnackErrors";
+import { useVersion } from "@/components/shell/useVersion";
 import { Button } from "@/components/ui/button";
 import { SheetCloseTrigger, SheetContent, SheetRoot, SheetTitle } from "@/components/ui/sheet";
 import { NAV_ITEMS, isActive } from "@/lib/nav";
@@ -140,6 +141,20 @@ function useConn() {
 
 const CONN_DOT = { ok: "bg-success", warn: "bg-amber-400", err: "bg-destructive" } as const;
 
+/**
+ * thoth 自身のバージョン（`v0.1.0`）。取得中・取得失敗は何も出さない。
+ * 読み上げは「バージョン 0.1.0」。
+ */
+function VersionText({ version, className = "" }: { version: string | null; className?: string }) {
+  if (!version) return null;
+  return (
+    <span className={`text-foreground/60 text-xs leading-none whitespace-nowrap ${className}`}>
+      <span className="sr-only">バージョン {version}</span>
+      <span aria-hidden="true">v{version}</span>
+    </span>
+  );
+}
+
 function SideContent({
   pathname,
   collapsed,
@@ -154,11 +169,18 @@ function SideContent({
   const { status } = useShellStatus();
   const conn = useConn();
   const unack = useUnackErrors();
+  const version = useVersion();
   return (
     <>
       <div className="flex items-center gap-3 px-1">
         <Logo />
-        {!collapsed && <span className="text-lg font-bold tracking-widest">THOTH</span>}
+        {!collapsed && (
+          // バージョンは THOTH の直下に重ねて置き、有無でロゴ・ナビの位置が変わらないようにする
+          <div className="relative">
+            <span className="text-lg font-bold tracking-widest">THOTH</span>
+            <VersionText version={version} className="absolute top-full left-0 mt-0.5" />
+          </div>
+        )}
       </div>
       <nav aria-label="メイン" className="mt-6 flex-1">
         <ul className="flex flex-col gap-1">
@@ -245,6 +267,7 @@ function Shell({ children }: { children: React.ReactNode }) {
   const collapsed = useSyncExternalStore(subscribe, readCollapsed, () => false);
   const { status } = useShellStatus();
   const conn = useConn();
+  const version = useVersion();
 
   // md 以上に広がったらドロワーを閉じる
   useEffect(() => {
@@ -285,7 +308,10 @@ function Shell({ children }: { children: React.ReactNode }) {
           <Menu aria-hidden="true" />
         </button>
         <Logo size={28} />
-        <span className="font-bold tracking-widest">THOTH</span>
+        <span className="flex min-w-0 items-baseline gap-2">
+          <span className="font-bold tracking-widest">THOTH</span>
+          <VersionText version={version} />
+        </span>
         <span
           className={`ms-auto size-2 rounded-full ${CONN_DOT[conn.state]}`}
           role="img"

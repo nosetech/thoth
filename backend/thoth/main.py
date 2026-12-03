@@ -18,6 +18,7 @@ from thoth.api import (
     resources,
     scheduled,
     service_health,
+    version,
 )
 from thoth.api.deps import (
     get_ai_analyzer,
@@ -105,6 +106,7 @@ app.include_router(apps.router)
 app.include_router(process.router)
 app.include_router(bulk.router)
 app.include_router(mode.router)
+app.include_router(version.router)
 
 
 def run() -> None:
