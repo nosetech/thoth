@@ -4,6 +4,7 @@ apps:
   - id: sample-app
     name: Sample App
     workdir: ~/repo/sample-app
+    repository: owner/sample-app   # GitHub の owner/name（AI 分析から改善 issue を作る宛先。省略可）
     modes:
       local: {}
       lan: { env: { LAN_IP: "${LAN_IP}" } }

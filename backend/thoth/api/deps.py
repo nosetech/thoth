@@ -7,6 +7,7 @@ from sqlalchemy import Engine
 from sqlalchemy.orm import Session
 
 from thoth.ai.analyzer import AiAnalyzer
+from thoth.ai.issue import GhIssueCreator, IssueCreator
 from thoth.ai.provider import ClaudeCodeProvider
 from thoth.apps.registry import RegistryHolder
 from thoth.config import DEFAULT_APPS_PATH, Config, load_config
@@ -60,6 +61,12 @@ def get_ai_analyzer() -> AiAnalyzer:
     return AiAnalyzer(
         get_engine(), get_registry_holder(), provider, cfg.ai, slack.load_webhook_url()
     )
+
+
+@lru_cache
+def get_issue_creator() -> IssueCreator:
+    cfg = get_config()
+    return GhIssueCreator(cfg.github.command, cfg.github.timeout)
 
 
 def get_session() -> Iterator[Session]:

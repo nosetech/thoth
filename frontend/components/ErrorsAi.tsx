@@ -18,6 +18,7 @@ import {
   Activity,
 } from "lucide-react";
 import { Badge, Spinner, type Tone } from "@/components/apps/parts";
+import { IssueBadge, IssueBlock, IssueLink } from "@/components/ErrorsAiIssue";
 import { SelectField } from "@/components/SelectField";
 import { EmptyState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -39,6 +40,7 @@ import {
   filterAnalyses,
   hasSecrets,
   jobDuration,
+  repoFromIssueUrl,
   secretCount,
   secretKinds,
   type Analysis,
@@ -135,6 +137,7 @@ export function AiSheet({
   busy,
   onClose,
   onReanalyze,
+  onCreateIssue,
 }: {
   job: Analysis | null;
   jobs: Analysis[];
@@ -143,6 +146,7 @@ export function AiSheet({
   busy: boolean;
   onClose: () => void;
   onReanalyze: (a: Analysis) => void;
+  onCreateIssue: (a: Analysis) => void;
 }) {
   const where = job ? `${job.app_name} / ${job.service_name}` : "";
   const dur = job ? jobDuration(job, now) : null;
@@ -255,11 +259,19 @@ export function AiSheet({
                   )}
                 </Section>
                 <Section id="ai-act" title="対処の提案">
-                  <ol className="flex list-decimal flex-col gap-1 ps-5 text-sm">
-                    {job.suggestions.map((t, i) => (
-                      <li key={i}>{t}</li>
-                    ))}
-                  </ol>
+                  {job.suggestions.length === 0 ? (
+                    <p className="text-foreground/60 text-xs">
+                      対処の提案はありません
+                      {job.causes.length === 0 ? "(issue は作成できません)" : ""}
+                    </p>
+                  ) : (
+                    <ol className="flex list-decimal flex-col gap-1 ps-5 text-sm">
+                      {job.suggestions.map((t, i) => (
+                        <li key={i}>{t}</li>
+                      ))}
+                    </ol>
+                  )}
+                  <IssueBlock job={job} onCreate={() => onCreateIssue(job)} />
                 </Section>
                 <Section id="ai-sec" title="機密情報の検出">
                   {job.sensitive.length === 0 ? (
@@ -450,11 +462,11 @@ export function AiHistory({
             const ns = hasSecrets(a) ? secretCount(a) : 0;
             const dur = jobDuration(a, now);
             return (
-              <li key={a.id}>
+              <li key={a.id} className="relative">
                 <button
                   type="button"
                   onClick={() => onOpen(a.id)}
-                  aria-label={`${a.app_name} / ${a.service_name} の AI 分析(${STATUS_LABEL[a.status]}${ns ? `・機密情報 ${ns} 件` : ""})を開く`}
+                  aria-label={`${a.app_name} / ${a.service_name} の AI 分析(${STATUS_LABEL[a.status]}${ns ? `・機密情報 ${ns} 件` : ""}${a.issue_url ? `・issue #${a.issue_number} 作成済み` : ""})を開く`}
                   className={`focus-visible:outline-primary hover:bg-primary/5 flex w-full items-center gap-3 border-l-4 p-3 text-start outline-none focus-visible:outline-2 ${
                     ns ? "border-l-destructive" : "border-l-transparent"
                   }`}
@@ -463,6 +475,7 @@ export function AiHistory({
                     <span className="flex flex-wrap items-center gap-2">
                       <AiBadge a={a} now={now} />
                       <SecretBadge n={ns} />
+                      {a.issue_url && <IssueBadge n={a.issue_number} />}
                       <span className="font-mono text-sm font-bold">
                         {a.app_name} / {a.service_name}
                       </span>
@@ -481,6 +494,16 @@ export function AiHistory({
                   </span>
                   <ChevronRight size={16} aria-hidden="true" />
                 </button>
+                {a.issue_url && (
+                  <div className="flex px-3 pb-2 ps-4">
+                    <IssueLink
+                      url={a.issue_url}
+                      label={`issue #${a.issue_number}(${repoFromIssueUrl(a.issue_url) ?? ""})を GitHub で開く(新しいタブ)`}
+                    >
+                      GitHub
+                    </IssueLink>
+                  </div>
+                )}
               </li>
             );
           })}

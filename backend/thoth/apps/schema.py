@@ -13,6 +13,10 @@ _URL_HOST_RE = re.compile(
     r"^https?://(127\.0\.0\.1|localhost|\$\{LAN_IP\}|\$\{TAILSCALE_IP\})(:\d+)?([/?#]|$)"
 )
 
+# GitHub の owner/name（#71）。owner は英数字とハイフン、name は英数字と . _ -
+REPOSITORY_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"
+_REPOSITORY_RE = re.compile(REPOSITORY_PATTERN)
+
 Port = Annotated[int, Field(ge=1, le=65535, strict=True)]
 Argv = Annotated[list[str], Field(min_length=1)]
 
@@ -201,6 +205,14 @@ class App(_Strict):
     services: list[Service] = Field(min_length=1)
     log_format: LogFormat | None = None
     error_rules: list[ErrorRule] | None = None  # 省略時は既定ルール、[] で検知しない
+    repository: str | None = None  # GitHub の owner/name（AI 分析から改善 issue を作る宛先 #71）
+
+    @field_validator("repository")
+    @classmethod
+    def _repository(cls, v: str | None) -> str | None:
+        if v is not None and (not _REPOSITORY_RE.match(v) or v.split("/")[1] in (".", "..")):
+            raise ValueError("repository は GitHub の owner/name 形式で指定してください")
+        return v
 
     @property
     def effective_error_rules(self) -> tuple[ErrorRule, ...]:

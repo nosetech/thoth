@@ -25,6 +25,10 @@ export type Analysis = {
   sensitive: Finding[];
   failure_kind: string | null;
   failure_message: string | null;
+  repository: string | null;
+  issue_url: string | null;
+  issue_number: number | null;
+  issue_created_at: string | null;
 };
 
 export type AnalysisList = {
@@ -122,4 +126,93 @@ export function filterAnalyses(
   return list.filter(
     (a) => (status === "all" || a.status === status) && (!secretOnly || hasSecrets(a)),
   );
+}
+
+// ---- 改善 issue の作成（#71） ----
+
+export type IssueDraft = {
+  repository: string;
+  title: string;
+  body: string;
+  labels: string[];
+  has_sensitive: boolean;
+};
+
+export type IssueCreated = { issue_url: string; issue_number: number; issue_created_at: string };
+
+/**
+ * 分析シートでの「issue を作成」の表示。
+ * hidden: 出さない（成功以外・改善点なし）/ no_repository: 無効 / ready: 作成可能 / created: 作成済み
+ */
+export type IssueAvailability = "hidden" | "no_repository" | "ready" | "created";
+
+export function issueAvailability(
+  a: Pick<Analysis, "status" | "causes" | "suggestions" | "repository" | "issue_url">,
+): IssueAvailability {
+  if (a.issue_url) return "created";
+  if (a.status !== "succeeded") return "hidden";
+  if (a.causes.length === 0 && a.suggestions.length === 0) return "hidden";
+  return a.repository ? "ready" : "no_repository";
+}
+
+/** issue の URL から owner/name を取り出す（取れなければ null）。 */
+export function repoFromIssueUrl(url: string): string | null {
+  const m = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/issues\/\d+/.exec(url);
+  return m ? m[1] : null;
+}
+
+/** 作成失敗の種別ごとの案内。 */
+export const ISSUE_FAILURE: Record<string, { title: string; hint: string }> = {
+  not_found: {
+    title: "gh コマンドが見つかりません",
+    hint: "GitHub CLI(gh)をインストールしてください。",
+  },
+  auth: {
+    title: "GitHub の認証エラー",
+    hint: "gh auth login を実行してログインしてください。リポジトリへの書き込み権限も確認してください。",
+  },
+  timeout: {
+    title: "タイムアウトしました",
+    hint: "時間をおいて再試行してください。",
+  },
+  cli_error: {
+    title: "gh が異常終了しました",
+    hint: "詳細メッセージを確認してください。",
+  },
+  already_created: {
+    title: "この分析からは issue を作成済みです",
+    hint: "別の操作で作成されています。",
+  },
+};
+
+export type IssueFailure = {
+  kind: string;
+  message: string;
+  issue_url?: string;
+  issue_number?: number;
+};
+
+/**
+ * issue 作成 API のエラー応答（ApiError の status と body）を案内用の形にする。
+ * 502: {detail: {kind, message}} / 409・422: {detail: {reason, message, issue_url?}}
+ */
+export function issueFailure(status: number, body: unknown): IssueFailure {
+  const d =
+    body && typeof body === "object" && "detail" in body
+      ? (body as { detail: unknown }).detail
+      : null;
+  if (Array.isArray(d)) return { kind: "cli_error", message: "入力内容が不正です" };
+  if (d && typeof d === "object") {
+    const o = d as Record<string, unknown>;
+    const kind = typeof o.kind === "string" ? o.kind : typeof o.reason === "string" ? o.reason : "";
+    const out: IssueFailure = {
+      kind: kind || "cli_error",
+      message: typeof o.message === "string" ? o.message : "",
+    };
+    if (typeof o.issue_url === "string") out.issue_url = o.issue_url;
+    if (typeof o.issue_number === "number") out.issue_number = o.issue_number;
+    return out;
+  }
+  const msg = typeof d === "string" ? d : typeof body === "string" ? body : "";
+  return { kind: "cli_error", message: msg || `HTTP ${status}` };
 }

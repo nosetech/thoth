@@ -73,6 +73,15 @@ class AiConfig:
     model: str | None = None  # --model に渡す値（省略時は CLI の既定）
 
 
+@dataclass(frozen=True)
+class GithubConfig:
+    """AI 分析から改善 issue を作る（#71）。GitHub CLI（``gh``）のログイン状態を使う。"""
+
+    command: str = "gh"  # 実行するコマンド（PATH 上の名前か絶対パス）
+    timeout: int = 30  # issue 作成のタイムアウト（秒）
+    labels: tuple[str, ...] = ()  # 作成する issue に付けるラベル
+
+
 NOTIFY_SEVERITIES = ("error", "warn")
 RESOURCES_MIN_INTERVAL = 5  # 収集の負荷を抑えるため、これより短い間隔は指定できない
 
@@ -106,6 +115,7 @@ class Config:
     notify: NotifyConfig = field(default_factory=NotifyConfig)
     resources: ResourcesConfig = field(default_factory=ResourcesConfig)
     ai: AiConfig = field(default_factory=AiConfig)
+    github: GithubConfig = field(default_factory=GithubConfig)
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -197,6 +207,18 @@ def _ai(data: dict[str, Any]) -> AiConfig:
     )
 
 
+def _github(data: dict[str, Any]) -> GithubConfig:
+    d = GithubConfig()
+    labels = data.get("labels", list(d.labels))
+    if not isinstance(labels, list):
+        raise ConfigError("github.labels は文字列のリストで指定してください")
+    return GithubConfig(
+        command=_nonempty_str(data.get("command", d.command), "github.command"),
+        timeout=_positive(data.get("timeout", d.timeout), "github.timeout"),
+        labels=tuple(_nonempty_str(v, "github.labels の要素") for v in labels),
+    )
+
+
 def parse_config(raw: Any) -> Config:
     if raw is None:
         raw = {}
@@ -214,6 +236,7 @@ def parse_config(raw: Any) -> Config:
         "notify",
         "resources",
         "ai",
+        "github",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -229,6 +252,7 @@ def parse_config(raw: Any) -> Config:
     nt = _section(raw.get("notify"), "notify", NotifyConfig)
     rs = _section(raw.get("resources"), "resources", ResourcesConfig)
     ai = _section(raw.get("ai"), "ai", AiConfig)
+    gh = _section(raw.get("github"), "github", GithubConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -247,6 +271,7 @@ def parse_config(raw: Any) -> Config:
         notify=_notify(nt),
         resources=_resources(rs),
         ai=_ai(ai),
+        github=_github(gh),
     )
 
 

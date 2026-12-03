@@ -258,3 +258,7 @@ class AiAnalysis(Base):
     sensitive: Mapped[str | None] = mapped_column(Text, nullable=True)
     failure_kind: Mapped[str | None] = mapped_column(String, nullable=True)
     failure_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 分析結果から作成した改善 issue（#71）。1 つの分析から 1 件だけ
+    issue_url: Mapped[str | None] = mapped_column(String, nullable=True)
+    issue_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    issue_created_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)

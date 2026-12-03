@@ -6,7 +6,10 @@ import {
   fmtDur,
   filterAnalyses,
   hasSecrets,
+  issueAvailability,
+  issueFailure,
   jobDuration,
+  repoFromIssueUrl,
   latestByEvent,
   secretCount,
   secretKinds,
@@ -34,6 +37,10 @@ const base: Analysis = {
   sensitive: [],
   failure_kind: null,
   failure_message: null,
+  repository: null,
+  issue_url: null,
+  issue_number: null,
+  issue_created_at: null,
 };
 const mk = (o: Partial<Analysis>): Analysis => ({ ...base, ...o });
 
@@ -101,4 +108,43 @@ test("filterAnalyses は状態と機密情報で絞る", () => {
     filterAnalyses(list, "all", true).map((a) => a.id),
     [3],
   );
+});
+
+test("issueAvailability は状態・改善点・repository・作成済みで切り替わる", () => {
+  const cause = { text: "c", confidence: "high" as const, evidence: "" };
+  const ok = mk({ repository: "o/n", suggestions: ["s"] });
+  assert.equal(issueAvailability(ok), "ready");
+  assert.equal(issueAvailability(mk({ repository: "o/n", causes: [cause] })), "ready");
+  assert.equal(issueAvailability(mk({ suggestions: ["s"] })), "no_repository");
+  assert.equal(issueAvailability(mk({ repository: "o/n" })), "hidden");
+  assert.equal(issueAvailability({ ...ok, status: "failed" }), "hidden");
+  assert.equal(issueAvailability({ ...ok, status: "running" }), "hidden");
+  assert.equal(issueAvailability({ ...ok, issue_url: "https://x/issues/1" }), "created");
+});
+
+test("issueFailure は 502・409・その他の応答を種別つきにする", () => {
+  assert.deepEqual(issueFailure(502, { detail: { kind: "auth", message: "m" } }), {
+    kind: "auth",
+    message: "m",
+  });
+  assert.deepEqual(
+    issueFailure(409, {
+      detail: { reason: "already_created", message: "m", issue_url: "u", issue_number: 3 },
+    }),
+    { kind: "already_created", message: "m", issue_url: "u", issue_number: 3 },
+  );
+  assert.deepEqual(issueFailure(403, { detail: "forbidden" }), {
+    kind: "cli_error",
+    message: "forbidden",
+  });
+  assert.deepEqual(issueFailure(500, null), { kind: "cli_error", message: "HTTP 500" });
+  assert.deepEqual(issueFailure(422, { detail: [{ msg: "x" }] }), {
+    kind: "cli_error",
+    message: "入力内容が不正です",
+  });
+});
+
+test("repoFromIssueUrl は owner/name を返す", () => {
+  assert.equal(repoFromIssueUrl("https://github.com/acme/web/issues/12"), "acme/web");
+  assert.equal(repoFromIssueUrl("https://example.com/x"), null);
 });

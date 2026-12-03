@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { Activity } from "lucide-react";
 import { AiBadge, AiHistory, AiSheet, SecretBadge, SecretBanner } from "@/components/ErrorsAi";
+import { IssueDialog } from "@/components/ErrorsAiIssue";
 import { ConfirmDialog, type ConfirmCfg } from "@/components/apps/ConfirmDialog";
 import { Badge, Spinner, type Tone } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
@@ -399,6 +400,7 @@ export function ErrorsView() {
   const [openJob, setOpenJob] = useState<number | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [aiActionErr, setAiActionErr] = useState(false);
+  const [issueJob, setIssueJob] = useState<Analysis | null>(null);
   const prevSt = useRef<Map<number, string> | null>(null);
   const epoch = useRef(0);
   const inFlight = useRef(false);
@@ -996,6 +998,12 @@ export function ErrorsView() {
         busy={aiBusy}
         onClose={() => setOpenJob(null)}
         onReanalyze={(a) => void analyze(a.event_id)}
+        onCreateIssue={(a) => setIssueJob(a)}
+      />
+      <IssueDialog
+        job={issueJob}
+        onClose={() => setIssueJob(null)}
+        onCreated={() => void loadAi()}
       />
       <ConfirmDialog cfg={confirm} onClose={() => setConfirm(null)} />
     </>

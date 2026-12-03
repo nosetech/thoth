@@ -34,6 +34,7 @@ class AppOut(BaseModel):
     env_keys: list[str]
     modes: list[str]
     services: list[ServiceOut]
+    repository: str | None  # GitHub の owner/name（#71）
 
 
 def _service_out(app: App, s: Service) -> ServiceOut:
@@ -64,6 +65,7 @@ def _app_out(app: App) -> AppOut:
         env_keys=sorted(app.env),
         modes=list(app.modes),
         services=[_service_out(app, s) for s in app.services],
+        repository=app.repository,
     )
 
 
