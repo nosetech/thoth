@@ -1,0 +1,50 @@
+# thoth 設定ファイル。config/config.yaml にコピーして使う（config.yaml は git 管理しない）。
+# 記載のない項目は既定値で動く。変更の反映にはアプリの再起動が必要。
+instance: default
+
+backend:
+  port: 8900   # backend は常に 127.0.0.1 で待ち受ける（変更不可）
+
+frontend:
+  port: 3900
+
+db:
+  path: ../data/thoth.db   # backend/ 基準の相対パス
+
+log:
+  dir: ../logs             # backend/ 基準の相対パス
+
+apps:
+  path: ../config/apps.yaml   # アプリ定義。同階層の apps.d/*.yaml も読む。backend/ 基準
+
+health:
+  retention_days: 7           # ヘルスチェック履歴の保持期間（日）
+
+errors:
+  interval: 10                # エラー検知でログの追記分を読む間隔（秒）
+  retention_days: 30          # 検知結果の保持期間（日）
+
+notify:                       # Slack 通知。Webhook URL は .env の THOTH_SLACK_WEBHOOK_URL（未設定なら通知しない）
+  interval: 10                # 通知対象を調べる間隔（秒）
+  min_severity: error         # 通知するエラー検知の重要度の下限（error / warn）
+  health: true                # ヘルスチェックの異常（unhealthy）と回復を通知する
+  auto_restart: true          # 自動再起動の上限到達を通知する
+  cooldown: 600               # 同じ対象を再通知しない秒数（その間の件数は明けた後にまとめて通知）
+  include_line: true          # エラー検知の通知にログ行（先頭 200 文字）を含める
+
+resources:                    # CPU・メモリ収集（プロセスツリー単位）
+  interval: 30                # 収集間隔（秒）。5 以上
+  retention_days: 7           # 収集結果の保持期間（日）。これを過ぎたものは削除
+  raw_retention_hours: 24     # 収集間隔ごとの生データの保持期間（時間）。これを過ぎたものは 5 分平均に間引く
+
+ai:                           # AI ログ分析（claude -p をワンショット実行）
+  command: claude             # 実行するコマンド（PATH 上の名前か絶対パス）
+  timeout: 300                # 1 回の分析のタイムアウト（秒）
+  context_lines: 200          # 検知行を含めて渡すログの最大行数
+  retention_days: 30          # 分析結果の保持期間（日）
+  # model: sonnet             # --model に渡す値（省略時は CLI の既定）
+
+github:                       # AI 分析から改善 issue を作る（gh issue create。認証は gh のログイン状態）
+  command: gh                 # 実行するコマンド（PATH 上の名前か絶対パス）
+  timeout: 30                 # issue 作成のタイムアウト（秒）
+  labels: []                  # 作成する issue に付けるラベル（リポジトリに存在するもの）

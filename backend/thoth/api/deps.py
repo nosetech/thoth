@@ -1,0 +1,77 @@
+from collections.abc import Iterator
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Depends
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from thoth.ai.analyzer import AiAnalyzer
+from thoth.ai.issue import GhIssueCreator, IssueCreator
+from thoth.ai.provider import ClaudeCodeProvider
+from thoth.apps.registry import RegistryHolder
+from thoth.config import DEFAULT_APPS_PATH, Config, load_config
+from thoth.db.session import create_db_engine
+from thoth.notify import slack
+from thoth.process.manager import ProcessManager
+from thoth.resources.collector import ResourceCollector
+
+
+@lru_cache
+def get_config() -> Config:
+    return load_config()
+
+
+@lru_cache
+def get_engine() -> Engine:
+    cfg = get_config()
+    return create_db_engine(cfg.resolve_path(cfg.db.path))
+
+
+@lru_cache
+def get_registry_holder() -> RegistryHolder:
+    cfg = get_config()
+    explicit = cfg.apps.path is not None
+    return RegistryHolder(cfg.resolve_path(cfg.apps.path or DEFAULT_APPS_PATH), required=explicit)
+
+
+@lru_cache
+def get_process_manager() -> ProcessManager:
+    cfg = get_config()
+    return ProcessManager(get_engine(), cfg.resolve_path(cfg.log.dir))
+
+
+@lru_cache
+def get_resource_collector() -> ResourceCollector:
+    cfg = get_config()
+    return ResourceCollector(
+        get_engine(),
+        get_registry_holder(),
+        get_process_manager(),
+        cfg.resources.interval,
+        cfg.resources.retention_days,
+        cfg.resources.raw_retention_hours,
+    )
+
+
+@lru_cache
+def get_ai_analyzer() -> AiAnalyzer:
+    cfg = get_config()
+    provider = ClaudeCodeProvider(cfg.ai.command, cfg.ai.timeout, cfg.ai.model)
+    return AiAnalyzer(
+        get_engine(), get_registry_holder(), provider, cfg.ai, slack.load_webhook_url()
+    )
+
+
+@lru_cache
+def get_issue_creator() -> IssueCreator:
+    cfg = get_config()
+    return GhIssueCreator(cfg.github.command, cfg.github.timeout)
+
+
+def get_session() -> Iterator[Session]:
+    with Session(get_engine()) as session:
+        yield session
+
+
+SessionDep = Annotated[Session, Depends(get_session)]
