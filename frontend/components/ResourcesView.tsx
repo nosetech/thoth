@@ -559,7 +559,9 @@ export function ResourcesView() {
                         return (
                           <Fragment key={svcKey(s)}>
                             <TableRow className={s.state === "ok" ? "" : "text-foreground/70"}>
-                              <TableCell className="px-3 py-2 font-mono">
+                              <TableCell
+                                className={`py-2 pe-3 font-mono ${grouped ? "ps-8" : "ps-3"}`}
+                              >
                                 {!grouped && (
                                   <span className="text-foreground/60">{s.app_name} / </span>
                                 )}
