@@ -370,6 +370,15 @@ def test_env_local_mode_does_not_pass_thoth_ips(tmp_path):
         resolve_argv(svc.start, defined, "start")  # local では ${LAN_IP} は未定義
 
 
+def test_env_does_not_pass_thoth_secrets(tmp_path):
+    app = _app_with_modes(tmp_path)
+    svc = svc_of(app, "web")
+    thoth_env = {"PATH": "/bin", "THOTH_SLACK_WEBHOOK_URL": "https://hooks.slack.com/x"}
+    env, _ = build_env(app, svc, "local", thoth_env)
+    assert "THOTH_SLACK_WEBHOOK_URL" not in env
+    assert env["PATH"] == "/bin"
+
+
 def test_env_lan_mode_and_argv_expansion(tmp_path):
     app = _app_with_modes(tmp_path)
     svc = svc_of(app, "web")

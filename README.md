@@ -10,6 +10,10 @@
 - `config/config.yaml.example` 設定（`config.yaml` にコピーして使う。未作成でも既定値で動く）
 - `.env.example` 秘密情報（Slack の Webhook URL）。`.env` にコピーして使う（git 管理しない。未作成なら通知しない）
 
+## 配布版（リリース）
+
+ビルド済みの配布物（`thoth-<version>.tar.gz`、macOS 向け）は [GitHub Releases](https://github.com/nosetech/thoth/releases) から入手できる。セットアップ・更新（`scripts/migrate.sh`）の手順は tarball 内の `SETUP.md`（`dist/SETUP.md`）を参照。リリース手順は `CONTRIBUTING.md`。
+
 ## 開発
 
 ```sh
@@ -37,7 +41,7 @@ THOTH_FRONTEND_MODE=dev scripts/start.sh # frontend を開発サーバで起動
 ## テスト・検査
 
 ```sh
-cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest
+cd backend && uv run ruff format --check . && uv run ruff check . && uv run pytest   # dist/scripts/migrate.sh のテストも含む
 cd frontend && npm run format:check && npm run lint && npm run typecheck && npm test
 ```
 

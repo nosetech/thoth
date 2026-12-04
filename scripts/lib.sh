@@ -50,3 +50,40 @@ check_port_free() {
     exit 1
   fi
 }
+
+# 起動前の検査(start.sh 共通)。launchd 登録済み・起動済みならエラー終了する。引数: サービス名
+guard_start() {
+  if [ "$(uname)" = Darwin ] && service_loaded "$1"; then
+    echo "$1 は launchd(常時起動)に登録されています。scripts/service.sh stop か uninstall を実行してください" >&2
+    exit 1
+  fi
+  if is_running "$1"; then
+    echo "$1 は既に起動しています(pid $(cat "$(pid_file "$1")"))。先に scripts/stop.sh を実行してください" >&2
+    exit 1
+  fi
+}
+
+# 展開先直下の .env から frontend の公開先(LAN_IP / TAILSCALE_IP)だけを読み込んで export する
+# (配布版の start.sh / service.sh が使う)。起動時に設定済みの環境変数は .env より優先する。
+# .env は source せず(シェルとして実行しない)、KEY=VALUE の行だけを解釈する。
+# THOTH_SLACK_WEBHOOK_URL などの秘密情報は export しない(backend が .env から直接読む。
+# export すると thoth が起動する管理対象アプリやヘルスチェックの環境にまで渡ってしまう)。
+load_env_file() {
+  local f="$ROOT/.env" line key value lan="" ts=""
+  [ -f "$f" ] || return 0
+  local re='^[[:space:]]*(export[[:space:]]+)?(LAN_IP|TAILSCALE_IP)[[:space:]]*=[[:space:]]*(.*)$'
+  while IFS= read -r line || [ -n "$line" ]; do
+    [[ $line =~ $re ]] || continue
+    key=${BASH_REMATCH[2]} value=${BASH_REMATCH[3]}
+    case "$value" in
+      \"*) value=${value:1} value=${value%%\"*} ;; # 引用符で囲んだ値(後ろのコメントは無視)
+      \'*) value=${value:1} value=${value%%\'*} ;;
+      \#*) value="" ;;
+      *) value="${value%%[[:space:]]#*}" ;; # 行末コメント
+    esac
+    value="${value%"${value##*[![:space:]]}"}" # 末尾の空白
+    if [ "$key" = LAN_IP ]; then lan=$value; else ts=$value; fi
+  done <"$f"
+  if [ -z "${LAN_IP+x}" ] && [ -n "$lan" ]; then export LAN_IP="$lan"; fi
+  if [ -z "${TAILSCALE_IP+x}" ] && [ -n "$ts" ]; then export TAILSCALE_IP="$ts"; fi
+}

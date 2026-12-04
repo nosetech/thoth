@@ -22,7 +22,7 @@ jobs:
         run: |
           files=$(git diff --name-only "origin/${{ github.base_ref }}...HEAD")
           backend=false; frontend=false
-          echo "$files" | grep -qE '^(backend/|\.github/workflows/ci\.yml)' && backend=true
+          echo "$files" | grep -qE '^(backend/|dist/|scripts/|\.github/workflows/ci\.yml)' && backend=true
           echo "$files" | grep -qE '^(frontend/|\.github/workflows/ci\.yml)' && frontend=true
           echo "backend=$backend" >> "$GITHUB_OUTPUT"
           echo "frontend=$frontend" >> "$GITHUB_OUTPUT"
