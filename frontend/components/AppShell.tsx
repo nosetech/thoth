@@ -17,7 +17,13 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import { Spinner, fmtTime } from "@/components/apps/parts";
+import {
+  CaffeinateHeaderIcon,
+  CaffeinateProvider,
+  CaffeinateRow,
+} from "@/components/shell/Caffeinate";
 import { ShellStatusProvider, useShellStatus } from "@/components/shell/ShellStatus";
+import { ShellToaster } from "@/components/shell/toast";
 import { useUnackErrors } from "@/components/shell/useUnackErrors";
 import { useVersion } from "@/components/shell/useVersion";
 import { Button } from "@/components/ui/button";
@@ -226,6 +232,7 @@ function SideContent({
       </nav>
       <div className="mt-6 flex flex-col gap-4">
         <RefreshControl compact={collapsed} />
+        <CaffeinateRow collapsed={collapsed} />
         <div className="flex items-center gap-2 text-xs" title={collapsed ? conn.label : undefined}>
           <span
             className={`size-2 shrink-0 rounded-full ${CONN_DOT[conn.state]}`}
@@ -312,13 +319,19 @@ function Shell({ children }: { children: React.ReactNode }) {
           <span className="font-bold tracking-widest">THOTH</span>
           <VersionText version={version} />
         </span>
+        <span className="ms-auto flex shrink-0 items-center">
+          <CaffeinateHeaderIcon />
+        </span>
         <span
-          className={`ms-auto size-2 rounded-full ${CONN_DOT[conn.state]}`}
+          className={`size-2 shrink-0 rounded-full ${CONN_DOT[conn.state]}`}
           role="img"
           aria-label={conn.label}
         />
         {status?.active && (
-          <time className="text-xs" aria-label={`最終更新 ${fmtTime(status.lastUpdated)}`}>
+          <time
+            className="text-xs whitespace-nowrap"
+            aria-label={`最終更新 ${fmtTime(status.lastUpdated)}`}
+          >
             {fmtTime(status.lastUpdated)}
           </time>
         )}
@@ -346,6 +359,7 @@ function Shell({ children }: { children: React.ReactNode }) {
       >
         {children}
       </main>
+      <ShellToaster />
     </div>
   );
 }
@@ -354,7 +368,9 @@ function Shell({ children }: { children: React.ReactNode }) {
 export function AppShell({ children }: { children: React.ReactNode }) {
   return (
     <ShellStatusProvider>
-      <Shell>{children}</Shell>
+      <CaffeinateProvider>
+        <Shell>{children}</Shell>
+      </CaffeinateProvider>
     </ShellStatusProvider>
   );
 }

@@ -52,3 +52,8 @@ github:                       # AI 分析から改善 issue を作る（gh issue
   command: gh                 # 実行するコマンド（PATH 上の名前か絶対パス）
   timeout: 30                 # issue 作成のタイムアウト（秒）
   labels: []                  # 作成する issue に付けるラベル（リポジトリに存在するもの）
+
+caffeinate:                   # スリープ防止（macOS の caffeinate。画面から開始・停止）
+  command: /usr/bin/caffeinate  # 実行するコマンド
+  flags: ["-i"]               # 渡すフラグ（-i / -d / -m / -s / -u のみ。-i はアイドルスリープを防ぐ）
+  enabled_on_start: false     # 初回起動時（DB に状態が無いとき）に有効にするか

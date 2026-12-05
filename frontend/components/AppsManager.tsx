@@ -42,14 +42,7 @@ import {
   RadioGroupLabel,
   RadioGroupRoot,
 } from "@/components/ui/radio-group";
-import {
-  createToaster,
-  Toaster,
-  ToastCloseTrigger,
-  ToastDescription,
-  ToastRoot,
-  ToastTitle,
-} from "@/components/ui/toast";
+import { showToast, type ToastType } from "@/components/shell/toast";
 import { apiFetch } from "@/lib/api";
 import {
   appStatus,
@@ -79,14 +72,11 @@ function omit<T>(o: Record<string, T>, k: string): Record<string, T> {
   return Object.fromEntries(Object.entries(o).filter(([key]) => key !== k));
 }
 
-const toaster = createToaster({ placement: "bottom-end", overlap: false, gap: 12 });
-
 const OpIcon = { start: Play, stop: Square, restart: RotateCw };
 const OP_VARIANT = { start: "success", stop: "destructive", restart: "secondary" } as const;
 
 type AppView = { def: AppDef; statuses: ServiceStatus[]; mode: ModeInfo | null };
 type Msg = { type: "ok" | "error" | "info"; text: string; at: Date };
-type ToastType = "ok" | "error" | "info";
 
 const APP_ST: Record<AppStatus, { label: string; tone: Tone; Icon: typeof Check | null }> = {
   running: { label: "実行中", tone: "ok", Icon: Check },
@@ -287,12 +277,7 @@ export function AppsManager() {
   }, [apps]);
 
   const toast = useCallback((type: ToastType, title: string, text?: string) => {
-    toaster.create({
-      title,
-      description: text,
-      type: type === "ok" ? "success" : type,
-      duration: type === "error" ? 8000 : 5000,
-    });
+    showToast(type, title, text);
   }, []);
 
   const load = useCallback(async (): Promise<AppView[]> => {
@@ -1015,23 +1000,6 @@ export function AppsManager() {
     <div>
       {head}
       {body}
-      <Toaster toaster={toaster}>
-        {(t) => (
-          <ToastRoot
-            className={
-              t.type === "error"
-                ? "w-80 max-w-[calc(100vw-3rem)] [--color-frame-1-stroke:var(--color-destructive)] [--color-frame-1-fill:var(--color-destructive)]/20"
-                : "w-80 max-w-[calc(100vw-3rem)]"
-            }
-          >
-            <ToastTitle className="text-wrap pe-8">{t.title}</ToastTitle>
-            {t.description && (
-              <ToastDescription className="text-wrap">{t.description}</ToastDescription>
-            )}
-            <ToastCloseTrigger />
-          </ToastRoot>
-        )}
-      </Toaster>
       <ConfirmDialog cfg={confirm} onClose={() => setConfirm(null)} />
       <HealthSheet
         target={hTarget}
