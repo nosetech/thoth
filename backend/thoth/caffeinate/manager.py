@@ -69,7 +69,7 @@ class CaffeinateManager:
         cfg: CaffeinateConfig,
         *,
         platform: str = sys.platform,
-        popen: Callable[..., subprocess.Popen] = subprocess.Popen,
+        popen: Callable[..., subprocess.Popen] | None = None,
         proc_info: Callable[[int], ProcInfo | None] = process_info,
         kill: Callable[[int, int], None] = os.kill,
         which: Callable[[str], str | None] = shutil.which,
@@ -79,7 +79,7 @@ class CaffeinateManager:
         self._engine = engine
         self._cfg = cfg
         self._platform = platform
-        self._popen = popen
+        self._popen = popen  # None なら呼び出し時の subprocess.Popen を使う
         self._proc_info = proc_info
         self._kill = kill
         self._which = which
@@ -167,7 +167,8 @@ class CaffeinateManager:
 
     def _spawn(self) -> None:
         try:
-            proc = self._popen(
+            popen = self._popen or subprocess.Popen
+            proc = popen(
                 self._argv(),
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
