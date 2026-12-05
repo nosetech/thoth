@@ -18,7 +18,7 @@ import {
 } from "@/lib/caffeinate";
 
 type Ctx = {
-  info: CaffeinateInfo | null;
+  info: CaffeinateInfo | null | undefined;
   view: CaffeinateView;
   busy: boolean;
   toggle: () => void;
@@ -31,7 +31,8 @@ const CaffeinateContext = createContext<Ctx | null>(null);
  * サイドバー・ドロワー・モバイルヘッダーで共有する。取得に失敗してもこの表示だけ「取得できません」。
  */
 export function CaffeinateProvider({ children }: { children: React.ReactNode }) {
-  const [info, setInfo] = useState<CaffeinateInfo | null>(null);
+  // undefined: 初回取得前 / null: 取得失敗
+  const [info, setInfo] = useState<CaffeinateInfo | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -96,6 +97,7 @@ const DOT: Record<CaffeinateKind, string> = {
   abnormal: "bg-destructive",
   unsupported: "bg-foreground/20",
   error: "bg-foreground/20",
+  loading: "bg-foreground/20",
 };
 
 const ICON: Record<CaffeinateKind, string> = {
@@ -104,6 +106,7 @@ const ICON: Record<CaffeinateKind, string> = {
   abnormal: "text-destructive",
   unsupported: "text-foreground/40",
   error: "text-foreground/40",
+  loading: "text-foreground/40",
 };
 
 /** コーヒーカップのアイコンと状態ドット。 */

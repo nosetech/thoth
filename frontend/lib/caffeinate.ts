@@ -13,8 +13,9 @@ export type CaffeinateInfo = {
   message: string | null;
 };
 
-/** 表示の種類。error は取得失敗。abnormal は有効なのにプロセスが無い。 */
-export type CaffeinateKind = "running" | "stopped" | "abnormal" | "unsupported" | "error";
+/** 表示の種類。loading は初回取得前、error は取得失敗。abnormal は有効なのにプロセスが無い。 */
+export type CaffeinateKind =
+  "running" | "stopped" | "abnormal" | "unsupported" | "error" | "loading";
 
 export type CaffeinateView = {
   kind: CaffeinateKind;
@@ -55,8 +56,18 @@ export function fmtHourMinute(iso: string | null): string | null {
   return d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
 }
 
-/** 状態から表示（文言・操作可否）を組み立てる。info が null なら取得失敗。 */
-export function caffeinateView(info: CaffeinateInfo | null): CaffeinateView {
+/** 状態から表示（文言・操作可否）を組み立てる。info が undefined なら初回取得前、null なら取得失敗。 */
+export function caffeinateView(info: CaffeinateInfo | null | undefined): CaffeinateView {
+  if (info === undefined) {
+    return {
+      kind: "loading",
+      label: "取得中",
+      on: false,
+      canOperate: false,
+      sub: "状態を取得しています",
+      action: "start",
+    };
+  }
   if (!info) {
     return {
       kind: "error",

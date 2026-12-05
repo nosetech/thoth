@@ -217,6 +217,8 @@ class CaffeinateManager:
 
     def _running(self, row: CaffeinateState | None) -> ProcInfo | None:
         """記録した caffeinate が生きていれば、その情報。PID 再利用・別コマンドは None。"""
+        if self._child is not None and self._child.poll() is not None:
+            self._child = None  # 想定外に終了した子を回収する（ゾンビを残さない）
         if row is None or row.pid is None or row.proc_started is None:
             return None
         info = self._proc_info(row.pid)

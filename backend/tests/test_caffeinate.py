@@ -144,6 +144,24 @@ def test_unexpected_exit_is_reported_and_can_be_started_or_cleared(engine, fos):
     assert not mgr.status().enabled
 
 
+def test_exited_child_is_reaped_on_status(engine, fos):
+    procs = []
+    real = fos.popen
+
+    def keep(argv, **kw):
+        procs.append(real(argv, **kw))
+        return procs[-1]
+
+    mgr = make(engine, fos)
+    mgr._popen = keep
+    mgr.start()
+    assert mgr._child is procs[0]
+    procs[0].alive = False  # 想定外に終了（ゾンビ）
+    fos.procs.clear()
+    assert mgr.status().state == "stopped"
+    assert mgr._child is None
+
+
 def test_pid_reuse_or_other_process_is_not_killed(engine, fos):
     mgr = make(engine, fos)
     mgr.start()

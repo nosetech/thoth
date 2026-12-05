@@ -62,6 +62,10 @@ test("caffeinateView は状態ごとに文言と操作を返す", () => {
   assert.equal(unsupported.kind, "unsupported");
   assert.equal(unsupported.canOperate, false);
 
+  const loading = caffeinateView(undefined);
+  assert.equal(loading.kind, "loading");
+  assert.equal(loading.canOperate, false);
+
   const error = caffeinateView(null);
   assert.equal(error.kind, "error");
   assert.equal(error.label, "取得できません");
