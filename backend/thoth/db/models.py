@@ -262,3 +262,22 @@ class AiAnalysis(Base):
     issue_url: Mapped[str | None] = mapped_column(String, nullable=True)
     issue_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     issue_created_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+
+class CaffeinateState(Base):
+    """スリープ防止（caffeinate、#78）の状態。1 行（id=1）だけ持つ。
+
+    enabled は「有効にしたい」意思（thoth の再起動後に起動し直すかどうか）。
+    pid / proc_started は thoth が起動した caffeinate（PID 再利用の照合に ps の lstart を使う）。
+    """
+
+    __tablename__ = "caffeinate_state"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    pid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    proc_started: Mapped[str | None] = mapped_column(String, nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        UtcDateTime, nullable=False, default=lambda: datetime.now(UTC)
+    )

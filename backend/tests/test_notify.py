@@ -348,6 +348,12 @@ def test_lifespan_starts_with_or_without_webhook(engine, tmp_path, monkeypatch, 
 
     analyzer = AiAnalyzer(engine, holder, ClaudeCodeProvider(), AiConfig())
     monkeypatch.setattr(main, "get_ai_analyzer", lambda: analyzer)
+    from thoth.caffeinate.manager import CaffeinateManager
+    from thoth.config import CaffeinateConfig
+
+    # スリープ防止（#78）は無効のまま（実際に caffeinate を起動しない）
+    caf = CaffeinateManager(engine, CaffeinateConfig(), platform="test")
+    monkeypatch.setattr(main, "get_caffeinate_manager", lambda: caf)
     started = []
     monkeypatch.setattr(main.Notifier, "start", lambda self: started.append(self))
 

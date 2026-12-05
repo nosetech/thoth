@@ -502,6 +502,34 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 - UI（`AppShell.tsx`）: サイドバーとドロワーは「THOTH」の直下に `v0.1.0`（補助テキスト。THOTH に重ねて置き、有無でロゴ・ナビの位置が変わらない）、モバイルヘッダーは「THOTH」の右に小さく表示。サイドバー折りたたみ時は出さない。読み上げは「バージョン 0.1.0」。
 - 取得は `components/shell/useVersion.ts` がページを開いている間に 1 回だけ（定期更新の対象外。サイドバー・ヘッダー・ドロワーで共有）。取得中・取得失敗・`null` のときはバージョン表示を出さない。
 
+# スリープ防止（caffeinate）（#78）
+
+Mac がアイドルスリープすると、管理対象のサービスと thoth の常駐ループ（ヘルスチェック・自動再起動・エラー検知・リソース収集）が止まり、LAN / VPN からも使えなくなる。thoth の画面から macOS 標準の `caffeinate` を開始・停止する（実装: `backend/thoth/caffeinate/manager.py`、`backend/thoth/api/caffeinate.py`、`frontend/components/shell/Caffeinate.tsx`）。デザインは `docs/design-prompt-ui-caffeinate.md` の指示で追加したもの。
+
+- **起動方法**: プロセス制御（#5）と同じく argv・`shell=False`・`start_new_session`。argv は `[<command>, <flags...>, "-w", <thoth の PID>]`。コマンド・フラグは設定から組み立て、API は受け取らない。起動直後に終了していたら失敗（500）。
+- **thoth が落ちたときの後始末**: `-w <thoth の PID>` により、thoth が異常終了・kill されても caffeinate は一緒に終わる。lifespan の終了処理では止めない（`-w` に任せる）。
+- **停止**: DB に記録した PID と起動時刻（`ps` の lstart、`thoth/process/ps.py`）が一致し、コマンド名が設定の `command` と同じプロセスにだけ SIGTERM を送る（3 秒待っても終わらなければ失敗）。照合が合わない（PID 再利用・thoth の外で起動した caffeinate）ものには触れない。`pkill` / `killall` は使わない。
+- **状態の保持**: `caffeinate_state`（1 行。マイグレーション `0011`）に「有効にしたい」意思 `enabled` と、実行中の `pid` / `proc_started` / `started_at` を保存する。thoth の起動時（lifespan）に、DB に行が無ければ `enabled_on_start` で作り、`enabled` なら caffeinate を起動し直す（旧 caffeinate は `-w` で thoth と一緒に終わっているため）。
+- **異常**: `enabled` なのにプロセスが無い（想定外に終了した）ときは `state: stopped` と `message` で知らせる。自動では起動し直さない。画面から開始し直すか、停止で意思を「停止」に戻す（このときシグナルは送らない）。
+- **排他**: 開始・停止はプロセス内のロックで排他にし、操作中の別操作は 409。
+
+## 設定（`config.yaml` の `caffeinate`）
+`command`（既定 `/usr/bin/caffeinate`）、`flags`（既定 `["-i"]`。`-i` / `-d` / `-m` / `-s` / `-u` の許可リストに限り、空は不可）、`enabled_on_start`（既定 `false`。初回起動時だけ使う）。未知キー・許可外のフラグは起動時にエラー。
+
+## API
+| メソッド・パス | 内容 |
+|---|---|
+| `GET /api/caffeinate` | `state`（`running` / `stopped` / `unsupported`）、`enabled`、`pid`、`since`（UTC）、`flags`、`message`。macOS 以外・コマンドが無い環境は `unsupported` |
+| `POST /api/caffeinate/(start\|stop)` | CSRF 必須（Origin/Referer と `X-Thoth-Request: 1`）。ボディは受け取らない。成功時は操作後の状態を返す。実行中の start・停止中（`enabled` も false）の stop・操作中は 409、非対応環境の start は 400、起動・停止の失敗は 500。エラーメッセージに絶対パスや例外の詳細を含めない |
+
+## UI
+- 状態は `CaffeinateProvider`（`AppShell` 内）が 5 秒ごと（`usePolling`、一覧の定期更新と同じ周期）に取得し、サイドバー・ドロワー・モバイルヘッダーで共有する。取得に失敗してもこの表示だけ「取得できません」（操作は無効）になり、他の画面操作は続けられる。
+- サイドバー（ドロワー）: 更新・一時停止の操作と「バックエンド接続中」の間に「スリープ防止」の行。コーヒーカップのアイコンと状態ドット、状態（実行中 / 停止中 / 異常 / 非対応 / 取得できません）、補助テキスト（実行中は「12:34 から」。title にフラグと PID。異常は `message` を警告色）、cosmic-ui の `Switch` で開始・停止。操作中はスピナーを出してスイッチを無効にする。停止は確認ダイアログを出さない。
+- 折りたたみ時はアイコンと状態ドットのボタンだけで、title に「スリープ防止: 実行中（クリックで停止）」。クリックで開始・停止する。
+- モバイルヘッダー: 接続状態ドットの左に小さなアイコン（状態ごとに色を変える。操作は置かない）。読み上げは「スリープ防止 実行中」。
+- 操作の成功・失敗はトースト（`components/shell/toast.tsx`。共通シェルに 1 つだけ置き、APPS 画面のトーストと共有する）。409 は「スリープ防止の操作が競合しました」とし、状態を取り直す。
+- デザインとの差分: 取得失敗の補助テキストは API のパスを出さず「状態を取得できません」とする。開始成功のトーストに起動したコマンドは出さない。
+
 # リリース・配布（#69）
 
 - **配布物**: GitHub Releases の `thoth-<version>.tar.gz`（＋ `.sha256`）。対象は macOS（Apple Silicon）。中身は `SETUP.md` / `VERSION` / `LICENSE` / `.env.example` / `backend/`（ソース＋`uv.lock`。利用者が `uv sync --frozen`）/ `frontend/`（standalone ビルド済み。`server.js` を `node` で起動し、npm・ビルドは不要）/ `config/*.example` / `scripts/`。利用者固有の状態（`.env`・`config/config.yaml`・`config/apps.yaml`・`config/apps.d/`・DB・ログ）は含めない。

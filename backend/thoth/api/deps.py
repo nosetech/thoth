@@ -10,6 +10,7 @@ from thoth.ai.analyzer import AiAnalyzer
 from thoth.ai.issue import GhIssueCreator, IssueCreator
 from thoth.ai.provider import ClaudeCodeProvider
 from thoth.apps.registry import RegistryHolder
+from thoth.caffeinate.manager import CaffeinateManager
 from thoth.config import DEFAULT_APPS_PATH, Config, load_config
 from thoth.db.session import create_db_engine
 from thoth.notify import slack
@@ -67,6 +68,11 @@ def get_ai_analyzer() -> AiAnalyzer:
 def get_issue_creator() -> IssueCreator:
     cfg = get_config()
     return GhIssueCreator(cfg.github.command, cfg.github.timeout)
+
+
+@lru_cache
+def get_caffeinate_manager() -> CaffeinateManager:
+    return CaffeinateManager(get_engine(), get_config().caffeinate)
 
 
 def get_session() -> Iterator[Session]:
