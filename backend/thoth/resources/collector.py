@@ -15,6 +15,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -23,10 +24,11 @@ from sqlalchemy import Engine, delete
 from sqlalchemy.orm import Session
 
 from thoth.apps.registry import RegistryHolder
-from thoth.apps.schema import ProcessService
+from thoth.apps.schema import App, ProcessService
 from thoth.db.models import ResourceSample
 from thoth.process.manager import ProcessError, ProcessManager
 from thoth.resources.downsample import downsample, purge_rollups
+from thoth.selfmon.builtin import is_builtin
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +165,7 @@ class ResourceCollector:
         interval: int,
         retention_days: int,
         raw_retention_hours: int = 24,
+        builtin_pid: Callable[[str], int | None] | None = None,
     ):
         self.interval = interval
         self.retention_days = retention_days
@@ -170,6 +173,7 @@ class ResourceCollector:
         self._engine = engine
         self._holder = holder
         self._mgr = mgr
+        self._builtin_pid = builtin_pid  # 組み込みアプリ THOTH のサービス id → PID（#72）
         self._sampler = TreeSampler()
         self._next_purge = 0.0
         self._task: asyncio.Task | None = None
@@ -177,6 +181,13 @@ class ResourceCollector:
         self.last_run: CollectorRun | None = None
         self.last_error_at: datetime | None = None  # collect() が例外で失敗した最後の時刻
         self.unreadable: set[tuple[str, str]] = set()  # 稼働中だが本体を読めなかったサービス
+
+    def status_of(self, app: App, svc: ProcessService) -> tuple[bool, int | None]:
+        """(稼働中か, PID)。組み込みアプリ THOTH は常に稼働中で、PID は取得できなければ None。"""
+        if is_builtin(app) and self._builtin_pid is not None:
+            return True, self._builtin_pid(svc.id)
+        st = self._mgr.status(app, svc)  # ProcessError は呼び出し側で扱う
+        return st.running, st.pid
 
     def start(self) -> None:
         self._task = asyncio.create_task(self._loop())
@@ -223,20 +234,23 @@ class ResourceCollector:
                 logger.exception("CPU・メモリの間引き・削除に失敗しました")
 
         targets: list[tuple[tuple[str, str], int]] = []
-        for app in self._holder.registry.apps:
+        no_pid: set[tuple[str, str]] = set()  # 稼働中だが PID を特定できないサービス
+        for app in self._holder.monitored.apps:
             for svc in app.services:
                 if not isinstance(svc, ProcessService):
                     continue
                 try:
-                    st = self._mgr.status(app, svc)
+                    running, pid = self.status_of(app, svc)
                 except ProcessError:
                     continue
-                if st.running and st.pid is not None:
-                    targets.append(((app.id, svc.id), st.pid))
+                if running and pid is not None:
+                    targets.append(((app.id, svc.id), pid))
+                elif running:
+                    no_pid.add((app.id, svc.id))
         self._sampler.forget({k for k, _ in targets})
 
         rows: list[ResourceSample] = []
-        unreadable: set[tuple[str, str]] = set()
+        unreadable: set[tuple[str, str]] = set(no_pid)
         if targets:
             # 時刻は親子表を作る前に取る（その後に生まれた子を「前回以降に生まれた」と数えるため）
             mono = time.monotonic()

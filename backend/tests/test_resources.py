@@ -49,7 +49,7 @@ class FakeHolder:
             def get(self, i):
                 return next((a for a in app_list if a.id == i), None)
 
-        self.registry = Reg()
+        self.registry = self.monitored = Reg()
 
 
 def test_config_resources():

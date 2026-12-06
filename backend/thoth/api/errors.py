@@ -125,7 +125,7 @@ class AckOut(BaseModel):
 def _names(holder: RegistryHolder) -> tuple[dict[str, str], dict[tuple[str, str], str]]:
     apps: dict[str, str] = {}
     services: dict[tuple[str, str], str] = {}
-    for app in holder.registry.apps:
+    for app in holder.monitored.apps:
         apps[app.id] = app.name
         for svc in app.services:
             services[(app.id, svc.id)] = svc.name or svc.id
@@ -258,7 +258,7 @@ def _parser(fmt: LogFormat | None, origin: Literal["service", "app"]) -> ParserO
 def list_rules(holder: HolderDep) -> RulesOut:
     out: list[AppRulesOut] = []
     monitored_total = 0
-    for app in holder.registry.apps:
+    for app in holder.monitored.apps:
         rules = app.effective_error_rules
         mode: Literal["default", "custom", "disabled"] = (
             "default" if app.error_rules is None else "custom" if rules else "disabled"

@@ -16,6 +16,7 @@ from thoth.db.session import create_db_engine
 from thoth.notify import slack
 from thoth.process.manager import ProcessManager
 from thoth.resources.collector import ResourceCollector
+from thoth.selfmon.builtin import build_builtin_app, builtin_pid
 
 
 @lru_cache
@@ -33,7 +34,11 @@ def get_engine() -> Engine:
 def get_registry_holder() -> RegistryHolder:
     cfg = get_config()
     explicit = cfg.apps.path is not None
-    return RegistryHolder(cfg.resolve_path(cfg.apps.path or DEFAULT_APPS_PATH), required=explicit)
+    return RegistryHolder(
+        cfg.resolve_path(cfg.apps.path or DEFAULT_APPS_PATH),
+        required=explicit,
+        builtin=build_builtin_app(cfg),
+    )
 
 
 @lru_cache
@@ -52,6 +57,7 @@ def get_resource_collector() -> ResourceCollector:
         cfg.resources.interval,
         cfg.resources.retention_days,
         cfg.resources.raw_retention_hours,
+        builtin_pid=lambda service_id: builtin_pid(cfg, service_id),
     )
 
 

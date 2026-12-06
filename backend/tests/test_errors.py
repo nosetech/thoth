@@ -359,7 +359,7 @@ def client(tmp_path, engine):
     )
 
     class Holder:
-        registry = AppRegistry((a, b, c))
+        registry = monitored = AppRegistry((a, b, c))
 
     def session():
         with Session(engine) as s:

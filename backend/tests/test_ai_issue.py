@@ -39,7 +39,7 @@ def engine(tmp_path):
 
 class Holder:
     def __init__(self, app):
-        self.registry = AppRegistry((app,))
+        self.registry = self.monitored = AppRegistry((app,))
 
 
 def make_app(tmp_path, repository="acme/web"):
