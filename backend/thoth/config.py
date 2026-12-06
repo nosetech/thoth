@@ -110,6 +110,13 @@ class CaffeinateConfig:
 
 
 @dataclass(frozen=True)
+class SelfMonitorConfig:
+    """thoth 自身の監視（#72）。組み込みアプリ THOTH をログ・エラー検知・リソースの対象にする。"""
+
+    enabled: bool = True
+
+
+@dataclass(frozen=True)
 class AppsConfig:
     path: str | None = None  # 未指定時は DEFAULT_APPS_PATH（無くても可）。明示時は必須
 
@@ -129,6 +136,7 @@ class Config:
     ai: AiConfig = field(default_factory=AiConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     caffeinate: CaffeinateConfig = field(default_factory=CaffeinateConfig)
+    self_monitor: SelfMonitorConfig = field(default_factory=SelfMonitorConfig)
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -270,6 +278,7 @@ def parse_config(raw: Any) -> Config:
         "ai",
         "github",
         "caffeinate",
+        "self_monitor",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -287,6 +296,7 @@ def parse_config(raw: Any) -> Config:
     ai = _section(raw.get("ai"), "ai", AiConfig)
     gh = _section(raw.get("github"), "github", GithubConfig)
     cf = _section(raw.get("caffeinate"), "caffeinate", CaffeinateConfig)
+    sm = _section(raw.get("self_monitor"), "self_monitor", SelfMonitorConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -307,6 +317,9 @@ def parse_config(raw: Any) -> Config:
         ai=_ai(ai),
         github=_github(gh),
         caffeinate=_caffeinate(cf),
+        self_monitor=SelfMonitorConfig(
+            enabled=_bool(sm.get("enabled", d.self_monitor.enabled), "self_monitor.enabled")
+        ),
     )
 
 

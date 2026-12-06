@@ -17,12 +17,13 @@ import {
   Square,
   TriangleAlert,
 } from "lucide-react";
-import { Badge, Meter } from "@/components/apps/parts";
+import { AppName, Badge, Meter } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
 import { GraphPanel } from "@/components/resources/GraphPanel";
 import { usePolling } from "@/components/shell/usePolling";
 import { EmptyState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
+import { isBuiltinApp } from "@/lib/builtin";
 import {
   RadioGroupItem,
   RadioGroupItemControl,
@@ -78,6 +79,13 @@ function StateBadge({ s }: { s: ServiceResource }) {
         <span>収集待ち</span>
       </Badge>
     );
+  if (s.state === "unavailable" && s.pid === null)
+    return (
+      <Badge tone="muted">
+        <Square size={12} aria-hidden="true" />
+        <span>PID 不明</span>
+      </Badge>
+    );
   if (s.state === "unavailable")
     return (
       <Badge tone="warn">
@@ -96,6 +104,7 @@ function StateBadge({ s }: { s: ServiceResource }) {
 /** 値が無い理由（停止中・収集待ち・CPU の初回）。 */
 function reason(s: ServiceResource, next: number | null): string | null {
   if (s.state === "stopped") return "停止中のため収集していません";
+  if (s.state === "unavailable" && s.pid === null) return "PID を取得できません";
   if (s.state === "unavailable") return "プロセスの情報を読めないため収集できません(権限など)";
   if (s.state === "pending")
     return next !== null && next > Date.now()
@@ -170,6 +179,7 @@ const At = ({ s, now }: { s: ServiceResource; now: number }) =>
 
 function GoApps({ s, compact }: { s: ServiceResource; compact?: boolean }) {
   const router = useRouter();
+  if (isBuiltinApp(s.app_id)) return null; // THOTH は APPS 画面に出ない
   return (
     <Button
       type="button"
@@ -550,7 +560,7 @@ export function ResourcesView() {
                             colSpan={8}
                             className="text-primary-foreground h-8 px-3 font-mono font-bold"
                           >
-                            {g.app_name}
+                            <AppName appId={g.app_id} name={g.app_name} />
                           </TableHead>
                         </tr>
                       )}
@@ -625,7 +635,7 @@ export function ResourcesView() {
                   <li key={g.app_id || "flat"} className="flex flex-col gap-2">
                     {grouped && (
                       <p className="text-primary-foreground font-mono text-sm font-bold">
-                        {g.app_name}
+                        <AppName appId={g.app_id} name={g.app_name} />
                       </p>
                     )}
                     <ul className={`flex flex-col gap-2 ${grouped ? "ms-4" : ""}`}>

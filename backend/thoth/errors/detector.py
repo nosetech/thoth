@@ -313,4 +313,4 @@ class ErrorDetector:
             except Exception:
                 logger.exception("エラー検知結果の削除に失敗しました")
         # ファイルの読み取りと保存はイベントループを止めないようスレッドで行う
-        await asyncio.to_thread(detect_once, self._engine, self._holder.registry)
+        await asyncio.to_thread(detect_once, self._engine, self._holder.monitored)

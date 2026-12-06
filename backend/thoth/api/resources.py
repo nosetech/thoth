@@ -10,21 +10,19 @@ from sqlalchemy.orm import Session
 
 from thoth.api.deps import (
     get_engine,
-    get_process_manager,
     get_registry_holder,
     get_resource_collector,
 )
 from thoth.apps.registry import RegistryHolder
 from thoth.apps.schema import ProcessService
 from thoth.db.models import ResourceSample
-from thoth.process.manager import ProcessError, ProcessManager
+from thoth.process.manager import ProcessError
 from thoth.resources.collector import ResourceCollector
 from thoth.resources.series import RANGES, build_series
 
 router = APIRouter(prefix="/api/resources", tags=["resources"])
 
 HolderDep = Annotated[RegistryHolder, Depends(get_registry_holder)]
-ManagerDep = Annotated[ProcessManager, Depends(get_process_manager)]
 EngineDep = Annotated[Engine, Depends(get_engine)]
 CollectorDep = Annotated[ResourceCollector, Depends(get_resource_collector)]
 
@@ -114,19 +112,17 @@ def _latest(engine: Engine, app_id: str, service_id: str) -> ResourceSample | No
 
 
 @router.get("")
-def current(
-    holder: HolderDep, mgr: ManagerDep, engine: EngineDep, collector: CollectorDep
-) -> ResourcesOut:
+def current(holder: HolderDep, engine: EngineDep, collector: CollectorDep) -> ResourcesOut:
     """process サービスごとの最新の収集値。今の PID と違う・古すぎる値は出さない（pending）。"""
     now = datetime.now(UTC)
     stale = timedelta(seconds=max(collector.interval * 3, 60))
     out: list[ServiceResourceOut] = []
-    for app in holder.registry.apps:
+    for app in holder.monitored.apps:
         for svc in app.services:
             if not isinstance(svc, ProcessService):
                 continue
             try:
-                st = mgr.status(app, svc)
+                running, pid = collector.status_of(app, svc)
             except ProcessError:
                 continue
             names = {
@@ -135,13 +131,16 @@ def current(
                 "service_id": svc.id,
                 "service_name": svc.name or svc.id,
             }
-            if not st.running:
+            if not running:
                 out.append(ServiceResourceOut(**names, state="stopped"))
                 continue
+            if pid is None:  # 稼働中だが PID を特定できない（THOTH の frontend など）
+                out.append(ServiceResourceOut(**names, state="unavailable"))
+                continue
             row = _latest(engine, app.id, svc.id)
-            if row is None or row.pid != st.pid or now - row.sampled_at > stale:
+            if row is None or row.pid != pid or now - row.sampled_at > stale:
                 state = "unavailable" if (app.id, svc.id) in collector.unreadable else "pending"
-                out.append(ServiceResourceOut(**names, state=state, pid=st.pid))
+                out.append(ServiceResourceOut(**names, state=state, pid=pid))
                 continue
             out.append(
                 ServiceResourceOut(
@@ -177,7 +176,7 @@ def history(
     limit: Annotated[int, Query(ge=1, le=2000)] = 120,
 ) -> list[ResourceSampleOut]:
     """新しい順の収集結果。"""
-    app = holder.registry.get(app_id)
+    app = holder.monitored.get(app_id)
     svc = next((s for s in app.services if s.id == service_id), None) if app else None
     if svc is None or not isinstance(svc, ProcessService):
         raise HTTPException(status_code=404, detail="service not found")
@@ -210,7 +209,7 @@ def series(
     period: Annotated[Literal["1h", "6h", "24h", "7d"], Query(alias="range")] = "1h",
 ) -> SeriesOut:
     """グラフ用の時系列。期間で粒度が変わる（1h: 生データ / 6h・24h: 5 分 / 7d: 1 時間平均）。"""
-    app = holder.registry.get(app_id)
+    app = holder.monitored.get(app_id)
     svc = next((s for s in app.services if s.id == service_id), None) if app else None
     if svc is None or not isinstance(svc, ProcessService):
         raise HTTPException(status_code=404, detail="service not found")

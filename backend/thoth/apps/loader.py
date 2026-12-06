@@ -11,6 +11,9 @@ from pydantic import ValidationError
 
 from thoth.apps.schema import App, AppsFile, ProcessService
 
+# 組み込みアプリ（thoth 自身の監視 #72）の id。apps.yaml では使えない
+RESERVED_APP_IDS = frozenset({"thoth"})
+
 
 class AppsConfigError(Exception):
     """アプリ定義が不正な場合のエラー。errors に全エラーを持つ。"""
@@ -70,6 +73,8 @@ def _validate_semantics(apps: list[App], sources: list[str]) -> list[str]:
     for i, app in enumerate(apps):
         src = sources[i]
         base = f"{src}: apps[{i}]"
+        if app.id in RESERVED_APP_IDS:
+            errs.append(f"{base}.id: id '{app.id}' は組み込みアプリ用に予約されています")
         if app.id in seen_app:
             errs.append(f"{base}.id: id '{app.id}' が重複しています")
         seen_app[app.id] = i

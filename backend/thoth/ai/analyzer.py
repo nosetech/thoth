@@ -355,7 +355,7 @@ class AiAnalyzer:
         service_id: str,
     ) -> tuple[list[str], int, str, str]:
         """検知行の前後のログを集める。ログが読めなければ検知行だけで分析する。"""
-        app = self._holder.registry.get(app_id)
+        app = self._holder.monitored.get(app_id)
         svc = next((x for x in app.services if x.id == service_id), None) if app else None
         if where is None or app is None or svc is None:
             return [line], 0, app.name if app else app_id, service_id

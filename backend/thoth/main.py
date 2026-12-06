@@ -115,7 +115,16 @@ app.include_router(version.router)
 app.include_router(caffeinate.router)
 
 
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def setup_logging() -> None:
+    """thoth 自身のログにレベルを付ける（#72。エラー検知がレベルを判定できるように）。"""
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+
+
 def run() -> None:
+    setup_logging()
     cfg = get_config()  # 不正な設定は ConfigError で起動時に失敗
     get_registry_holder()  # 不正なアプリ定義は AppsConfigError で起動時に失敗
     engine = get_engine()
