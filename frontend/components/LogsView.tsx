@@ -13,6 +13,7 @@ import { Input } from "@/components/ui/input";
 import { SelectField as Field } from "@/components/SelectField";
 import { SwitchControl, SwitchLabel, SwitchRoot } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api";
+import { appOptionLabel } from "@/lib/builtin";
 import { logTargetFromSearch } from "@/lib/errors";
 import {
   LOG_LEVELS,
@@ -129,7 +130,7 @@ export function LogsView() {
   const apps = useMemo(() => {
     const m = new Map<string, string>();
     for (const t of targets ?? []) if (!m.has(t.app_id)) m.set(t.app_id, t.app_name);
-    return [...m].map(([value, label]) => ({ value, label }));
+    return [...m].map(([value, label]) => ({ value, label: appOptionLabel(value, label) }));
   }, [targets]);
 
   // 既定の選択: URL（ERRORS の「ログで確認」）で指定された対象、無ければログが設定されている最初のサービス

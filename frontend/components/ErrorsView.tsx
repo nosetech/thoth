@@ -21,7 +21,7 @@ import { Activity } from "lucide-react";
 import { AiBadge, AiHistory, AiSheet, SecretBadge, SecretBanner } from "@/components/ErrorsAi";
 import { IssueDialog } from "@/components/ErrorsAiIssue";
 import { ConfirmDialog, type ConfirmCfg } from "@/components/apps/ConfirmDialog";
-import { Badge, Spinner, type Tone } from "@/components/apps/parts";
+import { AppName, Badge, Spinner, type Tone } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
 import { SelectField } from "@/components/SelectField";
 import { notifyErrorsChanged } from "@/components/shell/useUnackErrors";
@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/radio-group";
 import { SwitchControl, SwitchLabel, SwitchRoot } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api";
+import { appOptionLabel } from "@/lib/builtin";
 import { hasSecrets, latestByEvent, secretCount, type Analysis, type AnalysisList } from "@/lib/ai";
 import {
   EMPTY_FILTER,
@@ -237,7 +238,7 @@ function RuleCard({ a }: { a: AppRules }) {
     <section className={`${CARD} flex flex-col gap-3`} aria-labelledby={`rc-${a.app_id}`}>
       <header className="flex flex-wrap items-center gap-2">
         <h3 id={`rc-${a.app_id}`} className="font-mono text-base font-bold">
-          {a.app_name}
+          <AppName appId={a.app_id} name={a.app_name} />
         </h3>
         {a.mode === "custom" && (
           <Badge tone="primary">
@@ -598,7 +599,10 @@ export function ErrorsView() {
   const appRules = rules?.apps.find((a) => a.app_id === filter.app);
   const appItems = [
     { value: ALL, label: "すべて" },
-    ...(rules?.apps ?? []).map((a) => ({ value: a.app_id, label: a.app_name })),
+    ...(rules?.apps ?? []).map((a) => ({
+      value: a.app_id,
+      label: appOptionLabel(a.app_id, a.app_name),
+    })),
   ];
   const svcItems = [
     { value: ALL, label: "すべて" },
@@ -745,7 +749,9 @@ export function ErrorsView() {
                       });
                     }}
                   >
-                    <span className="font-mono">{a.app_name}</span>
+                    <span className="font-mono">
+                      <AppName appId={a.app_id} name={a.app_name} />
+                    </span>
                     <b className="ms-2 tabular-nums">{a.error + a.warn}</b>
                   </Button>
                 ))}

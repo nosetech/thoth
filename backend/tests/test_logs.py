@@ -244,7 +244,7 @@ def client(tmp_path):
     write(tmp_path / "app.log", ["INFO a", "ERROR b", "INFO c"])
 
     class Holder:
-        class registry:  # noqa: N801
+        class monitored:  # noqa: N801
             apps = [a]
 
             @staticmethod

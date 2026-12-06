@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -10,6 +11,7 @@ from thoth.api import (
     apps,
     auto_restart,
     bulk,
+    caffeinate,
     errors,
     health,
     logs,
@@ -22,6 +24,7 @@ from thoth.api import (
 )
 from thoth.api.deps import (
     get_ai_analyzer,
+    get_caffeinate_manager,
     get_config,
     get_engine,
     get_process_manager,
@@ -74,6 +77,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         )
     collector = get_resource_collector()
     analyzer = get_ai_analyzer()
+    # スリープ防止（#78）: 有効のままなら起動し直す。終了処理では止めない（-w に任せる）
+    await asyncio.to_thread(get_caffeinate_manager().restore)
     monitor.start()
     supervisor.start()
     detector.start()
@@ -107,9 +112,19 @@ app.include_router(process.router)
 app.include_router(bulk.router)
 app.include_router(mode.router)
 app.include_router(version.router)
+app.include_router(caffeinate.router)
+
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def setup_logging() -> None:
+    """thoth 自身のログにレベルを付ける（#72。エラー検知がレベルを判定できるように）。"""
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
 
 
 def run() -> None:
+    setup_logging()
     cfg = get_config()  # 不正な設定は ConfigError で起動時に失敗
     get_registry_holder()  # 不正なアプリ定義は AppsConfigError で起動時に失敗
     engine = get_engine()

@@ -1,5 +1,6 @@
 import { LoaderCircle } from "lucide-react";
 import { twMerge } from "tailwind-merge";
+import { isBuiltinApp } from "@/lib/builtin";
 
 export const fmtTime = (d: Date | null) =>
   d ? d.toLocaleTimeString("ja-JP", { hour12: false }) : "—";
@@ -40,6 +41,29 @@ export function Badge({
       )}
     >
       {children}
+    </span>
+  );
+}
+
+/** 組み込みアプリ（THOTH）の印。監視専用であることを示す（#72）。 */
+export function BuiltinBadge() {
+  return (
+    <span
+      className="text-foreground/70 border-foreground/40 inline-flex items-center border border-dashed px-1.5 py-0 text-[11px] font-normal whitespace-nowrap"
+      title="thoth 自身(監視専用。起動・停止はできません)"
+    >
+      <span aria-hidden="true">組み込み</span>
+      <span className="sr-only">組み込み(監視専用)</span>
+    </span>
+  );
+}
+
+/** アプリ名。組み込みアプリにはバッジを添える。 */
+export function AppName({ appId, name }: { appId: string; name: string }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span>{name}</span>
+      {isBuiltinApp(appId) && <BuiltinBadge />}
     </span>
   );
 }

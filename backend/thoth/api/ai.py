@@ -115,7 +115,7 @@ def _load(raw: str | None) -> list:
 
 
 def _out(a: AiAnalysis, holder: RegistryHolder) -> AnalysisOut:
-    app = holder.registry.get(a.app_id)
+    app = holder.monitored.get(a.app_id)
     svc = next((s for s in app.services if s.id == a.service_id), None) if app else None
     return AnalysisOut(
         id=a.id,
@@ -272,7 +272,7 @@ def _eligible_app(a: AiAnalysis, holder: RegistryHolder) -> App:
         raise _reject(issue_mod.NOT_SUCCEEDED)
     if not _load(a.causes) and not _load(a.suggestions):
         raise _reject(issue_mod.NO_IMPROVEMENTS)
-    app = holder.registry.get(a.app_id)
+    app = holder.monitored.get(a.app_id)
     if app is None or not app.repository:
         raise _reject(issue_mod.NO_REPOSITORY)
     return app

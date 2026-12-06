@@ -97,6 +97,25 @@ class ResourcesConfig:
     )
 
 
+CAFFEINATE_FLAGS = ("-i", "-d", "-m", "-s", "-u")
+
+
+@dataclass(frozen=True)
+class CaffeinateConfig:
+    """スリープ防止（#78）。macOS の caffeinate を thoth が起動・停止する。"""
+
+    command: str = "/usr/bin/caffeinate"  # 実行するコマンド（PATH 上の名前か絶対パス）
+    flags: tuple[str, ...] = ("-i",)  # 渡すフラグ。CAFFEINATE_FLAGS の許可リストに限る
+    enabled_on_start: bool = False  # 初回起動時（DB に状態が無いとき）に有効にするか
+
+
+@dataclass(frozen=True)
+class SelfMonitorConfig:
+    """thoth 自身の監視（#72）。組み込みアプリ THOTH をログ・エラー検知・リソースの対象にする。"""
+
+    enabled: bool = True
+
+
 @dataclass(frozen=True)
 class AppsConfig:
     path: str | None = None  # 未指定時は DEFAULT_APPS_PATH（無くても可）。明示時は必須
@@ -116,6 +135,8 @@ class Config:
     resources: ResourcesConfig = field(default_factory=ResourcesConfig)
     ai: AiConfig = field(default_factory=AiConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
+    caffeinate: CaffeinateConfig = field(default_factory=CaffeinateConfig)
+    self_monitor: SelfMonitorConfig = field(default_factory=SelfMonitorConfig)
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -219,6 +240,25 @@ def _github(data: dict[str, Any]) -> GithubConfig:
     )
 
 
+def _caffeinate(data: dict[str, Any]) -> CaffeinateConfig:
+    d = CaffeinateConfig()
+    flags = data.get("flags", list(d.flags))
+    if not isinstance(flags, list) or not flags:
+        raise ConfigError("caffeinate.flags は 1 つ以上のフラグのリストで指定してください")
+    for v in flags:
+        if v not in CAFFEINATE_FLAGS:
+            raise ConfigError(
+                f"caffeinate.flags は {' / '.join(CAFFEINATE_FLAGS)} から指定してください"
+            )
+    return CaffeinateConfig(
+        command=_nonempty_str(data.get("command", d.command), "caffeinate.command"),
+        flags=tuple(dict.fromkeys(flags)),
+        enabled_on_start=_bool(
+            data.get("enabled_on_start", d.enabled_on_start), "caffeinate.enabled_on_start"
+        ),
+    )
+
+
 def parse_config(raw: Any) -> Config:
     if raw is None:
         raw = {}
@@ -237,6 +277,8 @@ def parse_config(raw: Any) -> Config:
         "resources",
         "ai",
         "github",
+        "caffeinate",
+        "self_monitor",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -253,6 +295,8 @@ def parse_config(raw: Any) -> Config:
     rs = _section(raw.get("resources"), "resources", ResourcesConfig)
     ai = _section(raw.get("ai"), "ai", AiConfig)
     gh = _section(raw.get("github"), "github", GithubConfig)
+    cf = _section(raw.get("caffeinate"), "caffeinate", CaffeinateConfig)
+    sm = _section(raw.get("self_monitor"), "self_monitor", SelfMonitorConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -272,6 +316,10 @@ def parse_config(raw: Any) -> Config:
         resources=_resources(rs),
         ai=_ai(ai),
         github=_github(gh),
+        caffeinate=_caffeinate(cf),
+        self_monitor=SelfMonitorConfig(
+            enabled=_bool(sm.get("enabled", d.self_monitor.enabled), "self_monitor.enabled")
+        ),
     )
 
 

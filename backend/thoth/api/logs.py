@@ -83,7 +83,7 @@ def _parse_levels(levels: str | None) -> frozenset[str] | None:
 def list_logs(holder: HolderDep) -> list[LogServiceOut]:
     """全サービスのログファイル一覧（log_paths 未設定のサービスは files が空）。"""
     out: list[LogServiceOut] = []
-    for app in holder.registry.apps:
+    for app in holder.monitored.apps:
         for svc in app.services:
             files = [LogFileOut(**vars(f)) for f in list_files(app, svc)]
             out.append(
@@ -117,7 +117,7 @@ def read_log(
     ``after`` と ``inode`` を渡すと、ローテーション（inode 変化・縮小）を検知して
     ``rotated: true`` とともに新しいファイルの末尾から返す。
     """
-    app = holder.registry.get(app_id)
+    app = holder.monitored.get(app_id)
     svc = next((s for s in app.services if s.id == service_id), None) if app else None
     if app is None or svc is None:
         raise HTTPException(status_code=404, detail="service not found")

@@ -6,18 +6,30 @@ import threading
 from pathlib import Path
 
 from thoth.apps.loader import AppRegistry, load_apps
+from thoth.apps.schema import App
 
 
 class RegistryHolder:
-    def __init__(self, path: Path, *, required: bool = False):
+    """``registry`` は制御系（apps.yaml のアプリだけ）、``monitored`` は監視系（組み込みアプリ
+    THOTH を先頭に含む。#72）。thoth 自身を START/STOP できないよう両者を分ける。"""
+
+    def __init__(self, path: Path, *, required: bool = False, builtin: App | None = None):
         self._path = path
         self._required = required
+        self._builtin = builtin
         self._lock = threading.Lock()
         self._registry = load_apps(path, required=required)  # 不正なら AppsConfigError
 
     @property
     def registry(self) -> AppRegistry:
         return self._registry
+
+    @property
+    def monitored(self) -> AppRegistry:
+        reg = self._registry
+        if self._builtin is None:
+            return reg
+        return AppRegistry((self._builtin, *reg.apps))
 
     def reload(self) -> AppRegistry:
         """全体を検証し、成功時のみ差し替える。失敗時は AppsConfigError で旧定義を維持。"""
