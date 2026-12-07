@@ -262,6 +262,8 @@ class AiAnalysis(Base):
     issue_url: Mapped[str | None] = mapped_column(String, nullable=True)
     issue_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     issue_created_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+    # 機密情報の検出を「確認済み」にした日時（#83）。検知結果の確認済みとは別に管理する
+    sensitive_acknowledged_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
 
 
 class CaffeinateState(Base):

@@ -18,7 +18,14 @@ import {
   X,
 } from "lucide-react";
 import { Activity } from "lucide-react";
-import { AiBadge, AiHistory, AiSheet, SecretBadge, SecretBanner } from "@/components/ErrorsAi";
+import {
+  AiBadge,
+  AiHistory,
+  AiSheet,
+  SecretBadge,
+  SecretBanner,
+  type SecretAckState,
+} from "@/components/ErrorsAi";
 import { IssueDialog } from "@/components/ErrorsAiIssue";
 import { ConfirmDialog, type ConfirmCfg } from "@/components/apps/ConfirmDialog";
 import { AppName, Badge, Spinner, type Tone } from "@/components/apps/parts";
@@ -38,7 +45,16 @@ import {
 import { SwitchControl, SwitchLabel, SwitchRoot } from "@/components/ui/switch";
 import { apiFetch } from "@/lib/api";
 import { appOptionLabel } from "@/lib/builtin";
-import { hasSecrets, latestByEvent, secretCount, type Analysis, type AnalysisList } from "@/lib/ai";
+import {
+  earlierUnacked,
+  hasSecrets,
+  hasUnackedSecrets,
+  latestByEvent,
+  mergeAnalyses,
+  secretCount,
+  type Analysis,
+  type AnalysisList,
+} from "@/lib/ai";
 import {
   EMPTY_FILTER,
   absTime,
@@ -176,7 +192,9 @@ function DetRow({
           ログで確認
         </Link>
         {job && <AiBadge a={job} now={now} />}
-        {job && hasSecrets(job) && <SecretBadge n={secretCount(job)} />}
+        {job && hasSecrets(job) && (
+          <SecretBadge n={secretCount(job)} acked={!hasUnackedSecrets(job)} />
+        )}
         {job ? (
           <Button
             type="button"
@@ -402,6 +420,8 @@ export function ErrorsView() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiActionErr, setAiActionErr] = useState(false);
   const [issueJob, setIssueJob] = useState<Analysis | null>(null);
+  const [secretAck, setSecretAck] = useState<SecretAckState>(null);
+  const aiEpoch = useRef(0); // 確認済みの操作より前に始めた取得結果を捨てる
   const prevSt = useRef<Map<number, string> | null>(null);
   const epoch = useRef(0);
   const inFlight = useRef(false);
@@ -456,8 +476,17 @@ export function ErrorsView() {
     return () => clearTimeout(t);
   }, [load]);
   const loadAi = useCallback(async () => {
+    const my = aiEpoch.current;
     try {
-      const d = await apiFetch<AnalysisList>("/api/ai/analyses", { query: { limit: 200 } });
+      let d = await apiFetch<AnalysisList>("/api/ai/analyses", { query: { limit: 200 } });
+      // 上限より古い未確認の検出も、バナーから開いて確認済みにできるようにする
+      if (d.analyses.filter(hasUnackedSecrets).length < d.summary.sensitive) {
+        const u = await apiFetch<AnalysisList>("/api/ai/analyses", {
+          query: { sensitive_unacked_only: true, limit: 500 },
+        });
+        d = { ...d, analyses: mergeAnalyses(d.analyses, u.analyses) };
+      }
+      if (my !== aiEpoch.current) return;
       setAi(d);
       setAiErr(false);
       setNow(Date.now());
@@ -557,6 +586,60 @@ export function ErrorsView() {
     },
     [announce, load],
   );
+
+  const ackSecret = useCallback(
+    async (job: Analysis) => {
+      setSecretAck({ id: job.id, phase: "busy" });
+      try {
+        const done = await apiFetch<Analysis>(`/api/ai/analyses/${job.id}/ack-sensitive`, {
+          method: "POST",
+        });
+        aiEpoch.current += 1;
+        setAi((d) => d && { ...d, analyses: d.analyses.map((a) => (a.id === done.id ? done : a)) });
+        setSecretAck(null);
+        await loadAi();
+      } catch {
+        setSecretAck({ id: job.id, phase: "error" });
+      }
+    },
+    [loadAi],
+  );
+
+  const confirmAckSecret = (job: Analysis) => {
+    const prior = earlierUnacked(job, aiList ?? []).length;
+    setConfirm({
+      title: "機密情報の検出を確認済みにしますか?",
+      destructive: false,
+      confirmLabel: "確認済みにする",
+      body: (
+        <>
+          <span className="block">
+            <span className="font-mono">
+              {job.app_name} / {job.service_name}
+            </span>{" "}
+            の分析で検出された機密情報 <b>{secretCount(job)} 件</b>を確認済みにします。
+          </span>
+          <span className="block">・この操作は取り消せません。</span>
+          <span className="block">
+            ・警告バナー・「AI
+            分析」タブのバッジ・ダッシュボードの「要対応」から外れます(検出の記録は残ります)。
+          </span>
+          <span className="block">
+            {prior
+              ? `・同じ検知の以前の分析 ${prior} 件もまとめて確認済みになります。`
+              : "・同じ検知の以前の分析で検出があれば、それもまとめて確認済みになります。"}
+          </span>
+          <span className="block text-amber-300">
+            ・ログファイル内の文字列は削除されません。必要ならキーの無効化・再発行などの対応をしてください。
+          </span>
+        </>
+      ),
+      onConfirm: () => {
+        setConfirm(null);
+        void ackSecret(job);
+      },
+    });
+  };
 
   const ackAll = () => {
     const ids = shownUnack.map((e) => e.id);
@@ -1002,7 +1085,12 @@ export function ErrorsView() {
         now={now}
         slackEnabled={ai?.slack_enabled ?? false}
         busy={aiBusy}
-        onClose={() => setOpenJob(null)}
+        secretAck={secretAck}
+        onClose={() => {
+          setOpenJob(null);
+          setSecretAck((s) => (s?.phase === "error" ? null : s));
+        }}
+        onAckSecret={confirmAckSecret}
         onReanalyze={(a) => void analyze(a.event_id)}
         onCreateIssue={(a) => setIssueJob(a)}
       />

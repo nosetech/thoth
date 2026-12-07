@@ -452,7 +452,8 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 ## 機密情報の検出と通知
 - AI の検出に加え、**ルールベース**（`ai/sensitive.py`。API キー・トークン・パスワード・秘密鍵・Bearer・JWT・URL 内の認証情報など）でも前後のログを走査し、結果を統合する（AI の見落としを補う）。種別は `api_key` / `token` / `password` / `private_key` / `other`。
 - **AI（claude CLI）へはログをそのまま渡す**（issue の決定。機密情報を検出するために必要）。一方、thoth が**保存・表示・通知する値は常に伏せ字**（`●●●●`。先頭 2 文字だけ残す）: `ai_analysis.line`（検知行）も保存時に伏せ、AI の応答の抜粋も伏せ字処理を通す（伏せ字の無い抜粋は「抜粋は表示しません」にする）。なお既存の ERRORS 検知結果（#16）の行は元から生のまま（別 issue の範囲）。
-- 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。
+- 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。これらの対象は**未確認**の検出だけ。
+- **確認済み（#83）**: 分析結果の「機密情報の検出」欄の「確認済みにする」（確認ダイアログあり。取り消しは無い）で `ai_analysis.sensitive_acknowledged_at`（マイグレーション 0012）を記録する。結果やログを開いただけでは確認済みにしない。検知結果（`error_event.acknowledged_at`）の確認済みとは別に管理する。同じ検知（`event_id`。保持期間後の id 再利用に備えて app / service も一致）の、その分析以前の未確認の検出もまとめて確認済みにし、後の再分析で検出されれば改めて警告する。検出の記録は残り、履歴・結果には「確認済み」と表示する（「機密情報ありのみ」の絞り込みには含む）。ログファイル内の文字列は変更しない。Slack 通知は変わらない。デザインは `docs/design-prompt-ui-ai-secret-ack.md` の指示で追加したもの。
 
 ## 設定（`config.yaml` の `ai`）
 `command`（既定 `claude`）・`timeout`（300 秒）・`context_lines`（200）・`retention_days`（30）・`model`（省略可）。
@@ -461,12 +462,13 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 | メソッド・パス | 内容 |
 |---|---|
 | `POST /api/ai/analyses` | `{"event_id": n}` で分析ジョブを作る（202。CSRF 必須）。同じ検知に pending / running があれば 409、検知がなければ 404 |
-| `GET /api/ai/analyses` | ジョブ一覧（新しい順）。`status` / `sensitive_only` / `event_id` / `limit`。応答は `analyses` / `total` / `summary`（件数・実行中・失敗・機密情報あり）/ `slack_enabled` |
+| `GET /api/ai/analyses` | ジョブ一覧（新しい順）。`status` / `sensitive_only`（確認済みを含む）/ `sensitive_unacked_only`（未確認だけ）/ `event_id` / `limit`。応答は `analyses` / `total` / `summary`（件数・実行中・失敗・未確認の機密情報あり）/ `slack_enabled` |
 | `GET /api/ai/analyses/{id}` | 1 件 |
+| `POST /api/ai/analyses/{id}/ack-sensitive` | 機密情報の検出を確認済みにする（CSRF 必須。#83）。分析がなければ 404、成功していないか検出がなければ 422。再実行しても最初の日時を保つ。応答は更新後の分析 |
 
 ## UI
 - `/errors`: 検知結果の各行に「AI で分析」（分析済みの行は状態バッジと「結果を見る」）。結果は cosmic-ui の `Sheet`（右側）。「AI 分析」タブに履歴（状態・機密情報ありで絞り込み）。5 秒ポーリングで状態を更新（完了・失敗は 1 回だけ読み上げ）。
-- デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。
+- デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。成功時の読み上げ領域は `Sheet` の中に置く（開いている間、外側は支援技術から隠れるため）。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。
 
 ## 改善 issue の作成（#71）
 分析結果（成功し、原因の推定か対処の提案が 1 件以上あるもの）から、対象アプリのリポジトリに「改善点の検討・修正」を依頼する issue を作る（実装: `backend/thoth/ai/issue.py`、`backend/thoth/api/ai.py`、`frontend/components/ErrorsAiIssue.tsx`）。デザインは `docs/design-prompt-ui-ai-issue.md` の指示で追加したもの。

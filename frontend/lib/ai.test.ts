@@ -3,9 +3,12 @@ import { test } from "node:test";
 
 import {
   aheadOf,
+  earlierUnacked,
+  mergeAnalyses,
   fmtDur,
   filterAnalyses,
   hasSecrets,
+  hasUnackedSecrets,
   issueAvailability,
   issueFailure,
   jobDuration,
@@ -35,6 +38,7 @@ const base: Analysis = {
   causes: [],
   suggestions: [],
   sensitive: [],
+  sensitive_acknowledged_at: null,
   failure_kind: null,
   failure_message: null,
   repository: null,
@@ -67,6 +71,40 @@ test("機密情報の件数・種別・検出判定", () => {
   assert.equal(secretKinds(s), "API キー 2 件 ・ トークン 1 件");
   assert.equal(hasSecrets(a), true);
   assert.equal(hasSecrets(mk({ sensitive: s, status: "failed" })), false);
+});
+
+test("確認済みの検出は警告の対象から外れ、検出の有無には含まれる", () => {
+  const s = [{ kind: "token", excerpt: "x", count: 1 }];
+  const acked = mk({ sensitive: s, sensitive_acknowledged_at: "2026-12-02T01:00:00Z" });
+  assert.equal(hasUnackedSecrets(mk({ sensitive: s })), true);
+  assert.equal(hasUnackedSecrets(acked), false);
+  assert.equal(hasSecrets(acked), true);
+  assert.deepEqual(filterAnalyses([acked], "all", true), [acked]);
+  assert.equal(hasUnackedSecrets(mk({})), false);
+});
+
+test("earlierUnacked は同じ検知の以前の未確認だけを返す", () => {
+  const s = [{ kind: "token", excerpt: "x", count: 1 }];
+  const target = mk({ id: 5, sensitive: s });
+  const list = [
+    target,
+    mk({ id: 1, sensitive: s }),
+    mk({ id: 2, sensitive: s, sensitive_acknowledged_at: "2026-12-02T01:00:00Z" }),
+    mk({ id: 3 }),
+    mk({ id: 4, sensitive: s, event_id: 2 }),
+    mk({ id: 6, sensitive: s }),
+  ];
+  assert.deepEqual(
+    earlierUnacked(target, list).map((a) => a.id),
+    [1],
+  );
+});
+
+test("mergeAnalyses は重複を除いて新しい順にする", () => {
+  assert.deepEqual(
+    mergeAnalyses([mk({ id: 3 }), mk({ id: 2 })], [mk({ id: 1 }), mk({ id: 2 })]).map((a) => a.id),
+    [3, 2, 1],
+  );
 });
 
 test("latestByEvent は検知ごとに最新を選ぶ", () => {

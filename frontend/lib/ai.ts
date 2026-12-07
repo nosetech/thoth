@@ -23,6 +23,7 @@ export type Analysis = {
   causes: Cause[];
   suggestions: string[];
   sensitive: Finding[];
+  sensitive_acknowledged_at: string | null;
   failure_kind: string | null;
   failure_message: string | null;
   repository: string | null;
@@ -77,6 +78,28 @@ export const secretCount = (a: Pick<Analysis, "sensitive">) =>
 
 export const hasSecrets = (a: Pick<Analysis, "status" | "sensitive">) =>
   a.status === "succeeded" && a.sensitive.length > 0;
+
+/** 警告の対象（機密情報の検出があり、確認済みにしていない）。 */
+export const hasUnackedSecrets = (
+  a: Pick<Analysis, "status" | "sensitive" | "sensitive_acknowledged_at">,
+) => hasSecrets(a) && !a.sensitive_acknowledged_at;
+
+/** 一緒に確認済みになる、同じ検知の以前の分析（backend の ack-sensitive と同じ条件）。 */
+export const earlierUnacked = (a: Analysis, list: Analysis[]) =>
+  list.filter(
+    (x) =>
+      x.id < a.id &&
+      x.event_id === a.event_id &&
+      x.app_id === a.app_id &&
+      x.service_id === a.service_id &&
+      hasUnackedSecrets(x),
+  );
+
+/** 取得件数の上限から漏れた分析を足して、新しい順（id の降順）にする。 */
+export function mergeAnalyses(list: Analysis[], extra: Analysis[]): Analysis[] {
+  const ids = new Set(list.map((a) => a.id));
+  return [...list, ...extra.filter((a) => !ids.has(a.id))].sort((a, b) => b.id - a.id);
+}
 
 /** 種別ごとの件数の文字列（例: 「API キー 2 件 ・ トークン 1 件」）。 */
 export function secretKinds(sensitive: Finding[], sep = " ・ "): string {

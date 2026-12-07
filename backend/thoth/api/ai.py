@@ -3,6 +3,7 @@
 - ``POST /api/ai/analyses``: 検知結果 1 件の分析ジョブを作る（CSRF 必須）。
 - ``GET /api/ai/analyses``: ジョブ一覧（新しい順）と集計。
 - ``GET /api/ai/analyses/{id}``: 1 件。
+- ``POST /api/ai/analyses/{id}/ack-sensitive``: 機密情報の検出を確認済みにする（CSRF 必須。#83）。
 - ``GET /api/ai/analyses/{id}/issue-draft``: 改善 issue の下書き（#71）。
 - ``POST /api/ai/analyses/{id}/issue``: 改善 issue を作成する（CSRF 必須。#71）。
 """
@@ -45,6 +46,9 @@ CreatorDep = Annotated[IssueCreator, Depends(get_issue_creator)]
 ConfigDep = Annotated[Config, Depends(get_config)]
 Status = Literal["pending", "running", "succeeded", "failed"]
 ACTIVE = ("pending", "running")
+# 機密情報が検出された成功ジョブ
+HAS_SENSITIVE = (AiAnalysis.status == "succeeded", AiAnalysis.sensitive.not_in(("", "[]")))
+UNACKED_SENSITIVE = (*HAS_SENSITIVE, AiAnalysis.sensitive_acknowledged_at.is_(None))
 
 
 class CauseOut(BaseModel):
@@ -78,6 +82,7 @@ class AnalysisOut(BaseModel):
     causes: list[CauseOut]
     suggestions: list[str]
     sensitive: list[FindingOut]
+    sensitive_acknowledged_at: datetime | None
     failure_kind: str | None
     failure_message: str | None
     repository: str | None  # アプリ定義の repository（改善 issue の宛先 #71）
@@ -90,7 +95,7 @@ class AnalysisSummaryOut(BaseModel):
     total: int
     active: int
     failed: int
-    sensitive: int  # 機密情報が検出された成功ジョブの数
+    sensitive: int  # 機密情報が検出され、未確認の成功ジョブの数
 
 
 class AnalysisListOut(BaseModel):
@@ -136,6 +141,7 @@ def _out(a: AiAnalysis, holder: RegistryHolder) -> AnalysisOut:
         causes=_load(a.causes),
         suggestions=_load(a.suggestions),
         sensitive=_load(a.sensitive),
+        sensitive_acknowledged_at=a.sensitive_acknowledged_at,
         failure_kind=a.failure_kind,
         failure_message=a.failure_message,
         repository=app.repository if app else None,
@@ -152,6 +158,7 @@ def list_analyses(
     analyzer: AnalyzerDep,
     status: Status | None = None,
     sensitive_only: bool = False,
+    sensitive_unacked_only: bool = False,
     event_id: int | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
 ) -> AnalysisListOut:
@@ -161,7 +168,9 @@ def list_analyses(
     if event_id is not None:
         conds.append(AiAnalysis.event_id == event_id)
     if sensitive_only:
-        conds += [AiAnalysis.status == "succeeded", AiAnalysis.sensitive.not_in(("", "[]"))]
+        conds += HAS_SENSITIVE
+    if sensitive_unacked_only:
+        conds += UNACKED_SENSITIVE
     rows = session.scalars(
         select(AiAnalysis)
         .where(*conds)
@@ -173,12 +182,7 @@ def list_analyses(
         session.execute(select(AiAnalysis.status, func.count()).group_by(AiAnalysis.status)).all()
     )
     sens = (
-        session.scalar(
-            select(func.count())
-            .select_from(AiAnalysis)
-            .where(AiAnalysis.status == "succeeded", AiAnalysis.sensitive.not_in(("", "[]")))
-        )
-        or 0
+        session.scalar(select(func.count()).select_from(AiAnalysis).where(*UNACKED_SENSITIVE)) or 0
     )
     return AnalysisListOut(
         analyses=[_out(r, holder) for r in rows],
@@ -195,10 +199,7 @@ def list_analyses(
 
 @router.get("/analyses/{analysis_id}")
 def get_analysis(analysis_id: int, session: SessionDep, holder: HolderDep) -> AnalysisOut:
-    a = session.get(AiAnalysis, analysis_id)
-    if a is None:
-        raise HTTPException(status_code=404, detail="analysis not found")
-    return _out(a, holder)
+    return _out(_get(session, analysis_id), holder)
 
 
 @router.post("/analyses", status_code=202, dependencies=[Depends(require_same_origin)])
@@ -214,6 +215,37 @@ def create_analysis(
     session.expire_all()
     a = session.get(AiAnalysis, job_id)
     assert a is not None
+    return _out(a, holder)
+
+
+# ---- 機密情報の検出の確認（#83） ----
+
+
+@router.post("/analyses/{analysis_id}/ack-sensitive", dependencies=[Depends(require_same_origin)])
+def ack_sensitive(analysis_id: int, session: SessionDep, holder: HolderDep) -> AnalysisOut:
+    """機密情報の検出を確認済みにする。
+
+    同じ検知の、この分析以前の未確認の検出もまとめて確認済みにする（再分析前の警告を残さない）。
+    確認済みのものは最初の日時を保つ。
+    """
+    a = _get(session, analysis_id)
+    if a.status != "succeeded" or not _load(a.sensitive):
+        raise HTTPException(status_code=422, detail="analysis has no sensitive findings")
+    session.execute(
+        update(AiAnalysis)
+        .where(
+            AiAnalysis.event_id == a.event_id,
+            # 検知結果が保持期間で消えると id が再利用されうるので、対象サービスも一致させる
+            AiAnalysis.app_id == a.app_id,
+            AiAnalysis.service_id == a.service_id,
+            AiAnalysis.id <= a.id,
+            *UNACKED_SENSITIVE,
+        )
+        .values(sensitive_acknowledged_at=datetime.now(UTC))
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    session.refresh(a)
     return _out(a, holder)
 
 
