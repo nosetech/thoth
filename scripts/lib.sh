@@ -32,6 +32,15 @@ resolve_frontend_host() {
   if [ -n "$lan" ] || [ -n "$ts" ]; then FRONTEND_PUBLIC=1; else FRONTEND_PUBLIC=0; fi
 }
 
+# backend の起動に使う python。PID ファイルにはサーバー自身の PID を記録するため、`uv run` は使わない
+# (uv が子プロセスとして python を起こし、記録される PID が uv のものになって ps の名前が変わらない。#82)。
+backend_python() { echo "$ROOT/backend/.venv/bin/python"; }
+
+# backend の仮想環境が無ければメッセージを出してエラー終了する。
+require_backend_python() {
+  [ -x "$(backend_python)" ] || { echo "backend の依存が未導入です。backend/ で uv sync を実行してください" >&2; exit 1; }
+}
+
 pid_file() { echo "$PID_DIR/thoth.$INSTANCE.$1.pid"; }
 
 is_running() {

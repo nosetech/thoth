@@ -11,6 +11,7 @@ mkdir -p "$LOG_DIR"
 MODE="${THOTH_FRONTEND_MODE:-start}"
 case "$MODE" in start | dev) ;; *) echo "THOTH_FRONTEND_MODE は start か dev を指定してください: $MODE" >&2; exit 1 ;; esac
 
+require_backend_python
 for svc in backend frontend; do guard_start "$svc"; done
 
 # 使用中のポートはエラー終了する(バックグラウンド起動後に失敗に気づけないため、先に検査する)
@@ -22,8 +23,9 @@ if [ "$MODE" = start ] && [ ! -f "$ROOT/frontend/.next/BUILD_ID" ]; then
   (cd "$ROOT/frontend" && npm run build)
 fi
 
-# backend のプロセス名は backend が環境変数・.env から決める(thoth/procname.py)
-(cd "$ROOT/backend" && { nohup uv run python -m thoth.main \
+# backend のプロセス名は backend が環境変数・.env から決める(thoth/procname.py)。
+# PID ファイルにサーバー自身の PID を記録するため、uv run を介さず venv の python を直接起動する(#82)。
+(cd "$ROOT/backend" && { nohup "$(backend_python)" -m thoth.main \
   >>"$LOG_DIR/backend.log" 2>&1 & echo $! >"$(pid_file backend)"; })
 
 # BACKEND_URL は /api/* の中継先。backend は常に 127.0.0.1
