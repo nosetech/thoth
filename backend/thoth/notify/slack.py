@@ -39,7 +39,9 @@ def read_dotenv(path: Path) -> dict[str, str]:
             continue
         key, _, value = line.removeprefix("export ").partition("=")
         value = value.strip()
-        if value[:1] in "'\"" and value[0] in value[1:]:  # 引用符の後ろは捨てる（行末コメント）
+        if (
+            value.startswith(("'", '"')) and value[0] in value[1:]
+        ):  # 引用符の後ろは捨てる（行末コメント）
             value = value[: value.index(value[0], 1) + 1]
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]

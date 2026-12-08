@@ -37,6 +37,7 @@ from thoth.health.monitor import HealthMonitor
 from thoth.notify import slack
 from thoth.notify.notifier import Notifier
 from thoth.process.supervisor import Supervisor
+from thoth.procname import apply_process_name
 
 logger = logging.getLogger(__name__)
 
@@ -125,6 +126,7 @@ def setup_logging() -> None:
 
 def run() -> None:
     setup_logging()
+    apply_process_name()  # ps で判別できる名前にする（#82）
     cfg = get_config()  # 不正な設定は ConfigError で起動時に失敗
     get_registry_holder()  # 不正なアプリ定義は AppsConfigError で起動時に失敗
     engine = get_engine()

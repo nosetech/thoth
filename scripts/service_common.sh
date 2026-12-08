@@ -38,10 +38,18 @@ render_plist() {
     <key>$name</key>
     <string>$val</string>"
   done
+  # backend のプロセス名(#82)は backend が .env を直接読む。install / restart 時の環境変数で
+  # 指定されている場合だけ引き継ぐ(空文字は「上書きしない」指定なのでそのまま入れる)
+  if [ -n "${BACKEND_PROCESS_NAME+x}" ]; then
+    val=${BACKEND_PROCESS_NAME//&/&amp;}; val=${val//</&lt;}; val=${val//>/&gt;}
+    extra="$extra
+    <key>BACKEND_PROCESS_NAME</key>
+    <string>$val</string>"
+  fi
   python3 -I - "$ROOT/scripts/com.nosetech.thoth.$svc.plist.example" "$(plist_path "$svc")" \
     "LABEL=$(service_label "$svc")" "ROOT=$ROOT" "PATH=$path" "NODE=$(command -v node)" \
     "LOG_FILE=$LOG_DIR/$svc.log" "FRONTEND_HOST=$FRONTEND_HOST" "FRONTEND_PORT=$FRONTEND_PORT" \
-    "BACKEND_URL=http://127.0.0.1:$BACKEND_PORT" "EXTRA_ENV=$extra" <<'PY'
+    "BACKEND_URL=http://127.0.0.1:$BACKEND_PORT" "PROCESS_TITLE=$(frontend_process_name)" "EXTRA_ENV=$extra" <<'PY'
 import sys
 from xml.sax.saxutils import escape
 
