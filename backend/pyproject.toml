@@ -1,6 +1,6 @@
 [project]
 name = "thoth"
-version = "0.2.0"
+version = "0.3.0"
 description = "ローカルPCで動作するWebアプリを管理・監視するアプリ"
 requires-python = ">=3.11"
 dependencies = [
