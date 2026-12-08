@@ -31,13 +31,13 @@ os.rename(path + ".tmp", path)
 time.sleep(float(os.environ.get("RECORD_SLEEP", "0")))
 """
 
-FAKE_UV = f"""#!/bin/sh
+FAKE_UV = """#!/bin/sh
 if [ "$3" = -c ]; then
   printf 'INSTANCE=%s\\nBACKEND_PORT=%s\\nFRONTEND_PORT=%s\\nLOG_DIR=%s\\n' \\
     "$FAKE_INSTANCE" "$FAKE_BPORT" "$FAKE_FPORT" "$FAKE_LOG_DIR"
   exit 0
 fi
-exec {sys.executable} "$(dirname "$0")/recorder-uv" "$@"
+exit 0
 """
 
 
@@ -55,7 +55,9 @@ def _exe(path: Path, text: str) -> None:
 @pytest.fixture
 def deploy(tmp_path: Path):
     root = tmp_path / "root"
-    (root / "backend" / ".venv").mkdir(parents=True)
+    venv_bin = root / "backend" / ".venv" / "bin"
+    venv_bin.mkdir(parents=True)
+    _exe(venv_bin / "python", RECORDER)
     next_bin = root / "frontend" / "node_modules" / "next" / "dist" / "bin"
     next_bin.mkdir(parents=True)
     (next_bin / "next").touch()
@@ -66,7 +68,7 @@ def deploy(tmp_path: Path):
 
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name in ("node", "npm", "recorder-uv"):
+    for name in ("node", "npm"):
         _exe(bin_dir / name, RECORDER)
     _exe(bin_dir / "uv", FAKE_UV)
     _exe(bin_dir / "curl", "#!/bin/sh\nprintf 200\n")
@@ -201,7 +203,7 @@ def test_dev_instance(deploy, overrides, backend_name, frontend_name):
         r = _bash(root, env, script, "start")
         assert r.returncode == 0, r.stderr
         (node,) = _records(records, "node")
-        (uv,) = _records(records, "recorder-uv")
+        (backend,) = _records(records, "python")
         assert node["argv"][:4] == [
             "--require",
             str(root / "scripts" / CJS),
@@ -210,7 +212,10 @@ def test_dev_instance(deploy, overrides, backend_name, frontend_name):
         ]
         assert node["env"]["PROCESS_TITLE"] == frontend_name
         assert "NODE_ENV" not in node["env"] and "NODE_OPTIONS" not in node["env"]
-        assert uv["env"]["BACKEND_PROCESS_NAME"] == backend_name
+        assert backend["argv"] == ["-m", "thoth.main"]
+        assert backend["env"]["BACKEND_PROCESS_NAME"] == backend_name
+        assert int((root / ".dev-run" / "backend.pid").read_text()) == backend["pid"]
+        assert not list(records.glob("uv.*"))
         # 記録する PID はサーバー自身
         assert int((root / ".dev-run" / "frontend.pid").read_text()) == node["pid"]
         assert not list(records.glob("npm.*"))
@@ -356,3 +361,34 @@ def test_release_tarball_includes_preload_script():
     required = text.split("for f in SETUP.md", 1)[1].split("; do", 1)[0]
     assert f"scripts/{CJS}" in copy
     assert f"scripts/{CJS}" in required
+
+
+@pytest.mark.parametrize("script", ["scripts/start.sh", "scripts/dev-instance.sh"])
+def test_backend_started_without_uv_run(deploy, script):
+    """PID ファイルの PID が uv ではなくサーバー(venv の python)自身になる(#82)。"""
+    root, records, env = deploy
+    env.update(
+        RECORD_SLEEP="60", DEV_BACKEND_PORT=env["FAKE_BPORT"], DEV_FRONTEND_PORT=env["FAKE_FPORT"]
+    )
+    try:
+        r = _bash(root, env, script, *(["start"] if "dev-instance" in script else []))
+        assert r.returncode == 0, r.stderr
+        (backend,) = _records(records, "python")
+        assert backend["argv"] == ["-m", "thoth.main"]
+        pid_file = root / ".dev-run" / "backend.pid"
+        if "dev-instance" not in script:
+            pid_file = Path(env["FAKE_LOG_DIR"]) / f"thoth.{env['FAKE_INSTANCE']}.backend.pid"
+        assert int(pid_file.read_text()) == backend["pid"]
+        # 実行ファイルは venv の python(uv run を介さない)
+        assert not list(records.glob("uv.*"))
+    finally:
+        _bash(root, env, "scripts/dev-instance.sh", "stop")
+        _bash(root, env, "scripts/stop.sh")
+
+
+def test_start_sh_requires_backend_venv(deploy):
+    root, _records_dir, env = deploy
+    (root / "backend" / ".venv" / "bin" / "python").unlink()
+    r = _bash(root, env, "scripts/start.sh")
+    assert r.returncode != 0
+    assert "uv sync" in r.stderr
