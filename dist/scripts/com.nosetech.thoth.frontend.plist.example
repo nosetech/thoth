@@ -13,6 +13,8 @@
   <key>ProgramArguments</key>
   <array>
     <string>__NODE__</string>
+    <string>--require</string>
+    <string>__ROOT__/scripts/set_process_title.cjs</string>
     <string>__ROOT__/frontend/server.js</string>
   </array>
   <key>WorkingDirectory</key>
@@ -29,6 +31,8 @@
     <string>__FRONTEND_PORT__</string>
     <key>BACKEND_URL</key>
     <string>__BACKEND_URL__</string>
+    <key>PROCESS_TITLE</key>
+    <string>__PROCESS_TITLE__</string>
   </dict>
   <key>RunAtLoad</key>
   <true/>

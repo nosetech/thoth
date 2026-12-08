@@ -28,9 +28,12 @@ check_port_free frontend "$FRONTEND_HOST" "$FRONTEND_PORT"
 # standalone の server.js は HOSTNAME / PORT で bind 先を決める。
 # Slack の Webhook URL は frontend に渡さない(frontend は使わず、ps に環境変数が出る事故を避ける)。
 # server.js は絶対パスで渡す(argv が短いと、Next.js が設定するプロセス名の長さで ps に環境変数が漏れるため)。
+# プロセス名(#82)の --require も NODE_OPTIONS ではなく引数で渡し、argv を十分な長さにする。
+FRONTEND_TITLE="$(frontend_process_name)"
 (cd "$ROOT/frontend" && { env -u THOTH_SLACK_WEBHOOK_URL NODE_ENV=production \
   HOSTNAME="$FRONTEND_HOST" PORT="$FRONTEND_PORT" BACKEND_URL="http://127.0.0.1:$BACKEND_PORT" \
-  nohup node "$ROOT/frontend/server.js" >>"$LOG_DIR/frontend.log" 2>&1 & echo $! >"$(pid_file frontend)"; })
+  PROCESS_TITLE="$FRONTEND_TITLE" \
+  nohup node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/server.js" >>"$LOG_DIR/frontend.log" 2>&1 & echo $! >"$(pid_file frontend)"; })
 
 echo "起動しました: backend http://127.0.0.1:$BACKEND_PORT / frontend http://$FRONTEND_HOST:$FRONTEND_PORT"
 if [ "$FRONTEND_PUBLIC" = 0 ]; then

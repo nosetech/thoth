@@ -146,7 +146,7 @@ jobs:
           # frontend: CI でビルドした standalone 出力
           cp -a frontend-standalone "$pkg/frontend"
           # 開発用と共通実体のファイル(dev-instance.sh は開発用のため同梱しない)
-          cp scripts/lib.sh scripts/stop.sh scripts/service_common.sh \
+          cp scripts/lib.sh scripts/stop.sh scripts/service_common.sh scripts/set_process_title.cjs \
              scripts/com.nosetech.thoth.backend.plist.example "$pkg/scripts/"
           cp config/apps.yaml.example "$pkg/config/"
           cp LICENSE "$pkg/"
@@ -161,7 +161,7 @@ jobs:
           for f in SETUP.md VERSION LICENSE .env.example \
                    config/config.yaml.example config/apps.yaml.example \
                    scripts/start.sh scripts/stop.sh scripts/lib.sh scripts/migrate.sh \
-                   scripts/service.sh scripts/service_common.sh \
+                   scripts/service.sh scripts/service_common.sh scripts/set_process_title.cjs \
                    scripts/com.nosetech.thoth.backend.plist.example scripts/com.nosetech.thoth.frontend.plist.example \
                    backend/pyproject.toml backend/uv.lock backend/thoth/main.py backend/thoth/db/migrations/env.py \
                    frontend/server.js frontend/.next/BUILD_ID frontend/.next/static frontend/node_modules/next; do

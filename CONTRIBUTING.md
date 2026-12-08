@@ -23,14 +23,14 @@
 | 配布物のパス | 取得元 | 開発用との関係 |
 |---|---|---|
 | `SETUP.md` | `dist/SETUP.md` | 配布版の利用手順（README の開発手順に相当） |
-| `.env.example` | `dist/.env.example` | `.env.example`（Webhook のみ）に `LAN_IP` / `TAILSCALE_IP` の説明を加えたもの |
+| `.env.example` | `dist/.env.example` | `.env.example`（Webhook・プロセス名）に `LAN_IP` / `TAILSCALE_IP` の説明を加えたもの |
 | `config/config.yaml.example` | `dist/config/config.yaml.example` | `config/config.yaml.example` と先頭コメント・`apps.path`（配布版はコメントアウトし、`apps.yaml` が無くても起動できる）以外は同じ |
 | `config/apps.yaml.example` | `config/apps.yaml.example` | 共通（コピー） |
 | `scripts/start.sh` | `dist/scripts/start.sh` | `scripts/start.sh` 相当。`.env` を読み、frontend は `node server.js`（standalone）で起動する。起動前検査は `lib.sh` の `guard_start` / `check_port_free` で共通 |
 | `scripts/service.sh` | `dist/scripts/service.sh` | `scripts/service.sh` 相当。`.env` を読み、前提検査（`check_prerequisites`）とビルド（`ensure_frontend_build`、配布版は不要）だけが異なる。launchd 制御の本体は `service_common.sh` で共通 |
 | `scripts/com.nosetech.thoth.frontend.plist.example` | `dist/scripts/` の同名ファイル | `scripts/` の同名ファイル相当。`node <ROOT>/frontend/server.js` を `HOSTNAME` / `PORT` で起動する |
 | `scripts/migrate.sh` | `dist/scripts/migrate.sh` | 配布版のみ（旧展開先からの引き継ぎ。テストは `backend/tests/test_dist_migrate.py`） |
-| `scripts/lib.sh` / `stop.sh` / `service_common.sh` / `com.nosetech.thoth.backend.plist.example` | `scripts/` | 共通（コピー） |
+| `scripts/lib.sh` / `stop.sh` / `service_common.sh` / `set_process_title.cjs` / `com.nosetech.thoth.backend.plist.example` | `scripts/` | 共通（コピー） |
 | `backend/` | `backend/` | 共通（`tests` / `.venv` / キャッシュ / `data` / `logs` を除く） |
 | `frontend/` | CI の standalone ビルド | `.next/standalone` に `.next/static`（と `public/` があればそれも）を加えたもの |
 | `LICENSE` / `VERSION` | `LICENSE` / タグ | `VERSION` はワークフローが作る |
