@@ -144,7 +144,7 @@ cmd_start() {
   fport="${DEV_FRONTEND_PORT:-}"
   if [ -n "$fport" ]; then check_port DEV_FRONTEND_PORT "$fport" "$bport"; else fport="$(pick_port "$bport")"; fi
 
-  local name; name="dev-$(basename "$ROOT" | tr -c 'A-Za-z0-9._-\n' '-')"
+  local name; name="dev-$(basename "$ROOT" | tr -c 'A-Za-z0-9._\n-' '-')"
   mkdir -p "$RUN_DIR"
   cat >"$CONFIG" <<YAML
 # scripts/dev-instance.sh start が毎回生成する動作確認用設定(編集しても上書きされる)
