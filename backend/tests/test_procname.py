@@ -35,6 +35,9 @@ def test_empty_disables(dotenv, titles):
     assert resolve_process_name({"BACKEND_PROCESS_NAME": ""}, dotenv) is None
     dotenv.write_text("BACKEND_PROCESS_NAME=\n", encoding="utf-8")
     assert resolve_process_name({}, dotenv) is None
+    for line in ("BACKEND_PROCESS_NAME=   # comment\n", "BACKEND_PROCESS_NAME=#c\n"):
+        dotenv.write_text(line, encoding="utf-8")
+        assert resolve_process_name({}, dotenv) is None
     apply_process_name({}, dotenv)
     assert titles == []
 

@@ -217,6 +217,16 @@ def test_dev_instance(deploy, overrides, backend_name, frontend_name):
         status = _bash(root, env, script, "status").stdout
         assert status.count("起動中") == 2, status
 
+        # 起動時刻の記録が無い(以前の版で起動した)インスタンスは、環境変数の目印で確認する
+        starts = list((root / ".dev-run").glob("*.start"))
+        saved = [(p, p.read_text()) for p in starts]
+        for p in starts:
+            p.unlink()
+        status = _bash(root, env, script, "status").stdout
+        assert status.count("起動中") == 2, status
+        for p, text in saved:
+            p.write_text(text)
+
         # 起動時刻が一致しない記録(PID の再利用)は停止しない
         start = root / ".dev-run" / "frontend.start"
         recorded = start.read_text()
@@ -229,6 +239,17 @@ def test_dev_instance(deploy, overrides, backend_name, frontend_name):
         stopped = _bash(root, env, script, "stop")
     assert stopped.returncode == 0, stopped.stderr
     assert not list((root / ".dev-run").glob("*.pid"))
+
+
+def test_dev_instance_rejects_port_in_use(deploy):
+    root, records, env = deploy
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        env["DEV_BACKEND_PORT"] = str(s.getsockname()[1])
+        r = _bash(root, env, "scripts/dev-instance.sh", "start")
+    assert r.returncode == 1 and "使用中" in r.stderr
+    assert not list(records.iterdir())
 
 
 @pytest.mark.parametrize("dist", [False, True])
@@ -292,7 +313,41 @@ def test_set_process_title_cjs_truncates_long_name():
     )
     title = r.stdout.strip()
     assert title and set(title) == {"あ"}
-    assert len(title.encode()) < len(" ".join(argv).encode())
+    assert len(title.encode()) <= sum(len(a.encode()) for a in argv)
+
+
+@pytest.mark.skipif(
+    sys.platform != "darwin" or shutil.which("node") is None, reason="macOS の ps と node が必要"
+)
+@pytest.mark.parametrize("form", ["absolute", "relative", "eval"])
+def test_long_name_does_not_leak_env_to_ps(tmp_path, form):
+    code = "console.log('ready'); setTimeout(() => {}, 30000)"
+    (tmp_path / "s.js").write_text(code, encoding="utf-8")
+    target = {
+        "absolute": [str(tmp_path / "s.js")],
+        "relative": ["s.js"],
+        "eval": ["-e", code],
+    }[form]
+    p = subprocess.Popen(
+        ["node", "--require", str(REPO / "scripts" / CJS), *target],
+        cwd=tmp_path,
+        env={"PATH": os.environ["PATH"], "PROCESS_TITLE": "x" * 1000, "CANARY_SECRET": "leakme"},
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert p.stdout is not None and p.stdout.readline() == "ready\n"
+        shown = subprocess.run(
+            ["ps", "-ww", "-o", "command=", "-p", str(p.pid)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert shown.startswith("x")
+        assert "=" not in shown
+    finally:
+        p.kill()
+        p.wait()
 
 
 def test_release_tarball_includes_preload_script():

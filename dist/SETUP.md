@@ -95,5 +95,5 @@ cd thoth-<新version>
 - `db.path` / `log.dir` を絶対パスにしていて新旧が同じ場所を指す場合は、何も書き込まずに停止します。先に新側の `config/config.yaml` を用意して値を変えてから実行してください。
 - 旧バージョンと並行稼働する場合は、新側の `config/config.yaml` で `instance` / `backend.port` / `frontend.port` / `db.path` / `log.dir` を変更してください（自動では書き換えません）。
 - 引き継ぐのは展開先の `config/config.yaml` です。`THOTH_CONFIG` で別の場所の設定ファイルを使っている場合、そのファイルは引き継ぎの対象外です（新バージョンでも同じ `THOTH_CONFIG` を指定してください）。
-- 既存の展開先の `backend/` にファイルを上書きして更新する場合は、`uv sync --frozen` を必ず再実行してください。未実行だと、常時起動の backend は追加された依存（プロセス名の `setproctitle`）が無いため従来のプロセス名のまま起動し、ログに警告を出します。
+- 既存の展開先の `backend/` にファイルを上書きして更新する場合は、`uv sync --frozen` を必ず再実行してください。未実行だと、常時起動の backend は追加された依存（プロセス名の `setproctitle`）が無いため従来のプロセス名のまま起動し、ログに警告を出します。常時起動の frontend の名前は、`scripts/service.sh restart` で plist を作り直すと変わります。
 - 移行後、旧バージョンで `scripts/stop.sh`、新バージョンで `scripts/start.sh` を実行します。常時起動している場合は、旧展開先で `scripts/service.sh uninstall`、新展開先で `scripts/service.sh install` を実行します（`instance` が同じだと登録名が同じなので、旧サービスを上書きします）。

@@ -566,6 +566,6 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - **backend**（`thoth/procname.py`）: `thoth.main.run` のログ設定直後に `setproctitle` で設定する。未インストール・設定失敗は警告ログのみで起動を続ける。`.env` は backend が直接読む。`uv run` で起動した場合、親の `uv` は改名されない（改名されるのは子の Python）。launchd の plist には、`install` / `restart` 時に環境変数 `BACKEND_PROCESS_NAME` が指定されていた場合だけ引き継ぐ。
 - **frontend**（`scripts/set_process_title.cjs`）: `node --require <絶対パス>` で事前読み込みし、`PROCESS_TITLE` を `process.title` に設定して setter を無効化する（Next.js の書き戻しを防ぐ）。名前の解決は `scripts/lib.sh` の `frontend_process_name`。`start.sh`・`dev-instance.sh`・launchd の plist（開発用・配布版）で共通。
 - **npm を介さない**: `npm run` はサーバーを子プロセスにするため、PID ファイルが npm の PID になり、名前も変わらない。開発用の起動も `node … next/dist/bin/next <start|dev>` を直接実行する（`start` は `NODE_ENV=production`、`dev` は `NODE_ENV` なし）。`next dev` はサーバーを子プロセスにするが、`--require` を引き継ぐので親子とも同じ名前になる。
-- **環境変数の漏えい防止**: macOS では `process.title` が元の argv より長いと `ps` に環境変数が表示される。そのため `--require` は `NODE_OPTIONS` ではなく引数で絶対パスを渡し、事前読み込みスクリプトは argv の長さ（argv0・node の引数・スクリプトのファイル名）を超える名前を切り詰める。
+- **環境変数の漏えい防止**: macOS では `process.title` が元の argv より長いと `ps` に環境変数が表示される。そのため `--require` は `NODE_OPTIONS` ではなく引数で絶対パスを渡し、事前読み込みスクリプトは argv0・node の引数・スクリプトのファイル名のバイト長の合計（区切りは数えない）を超える名前を切り詰める。
 - **動作確認用インスタンス**（`scripts/dev-instance.sh`）: 名前に `-dev` を付ける。改名すると `ps eww` に環境変数が出なくなるため、停止前の本人確認は PID・PGID・**起動時刻**の一致で行う（起動時刻の記録が無い、以前の版で起動したインスタンスは従来の環境変数の目印で確認する）。
 - Linux での `ps` 表示は未検証（運用は macOS 前提）。

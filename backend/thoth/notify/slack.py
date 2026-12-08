@@ -45,6 +45,8 @@ def read_dotenv(path: Path) -> dict[str, str]:
             value = value[: value.index(value[0], 1) + 1]
         if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
             value = value[1:-1]
+        elif value.startswith("#"):  # 値が空で、行末コメントだけ
+            value = ""
         else:
             value = re.sub(r"\s+#.*$", "", value)  # 引用符なしの値の行末コメント
         out[key.strip()] = value

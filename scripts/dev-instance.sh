@@ -176,7 +176,7 @@ YAML
   # 運用 shell から継承した値を参照しないよう、必要なものだけ明示して渡す
   launch backend "$ROOT/backend" env -u LAN_IP -u TAILSCALE_IP THOTH_CONFIG="$CONFIG" \
     BACKEND_PROCESS_NAME="${bname:+$bname-dev}" uv run python -m thoth.main
-  launch frontend "$ROOT/frontend" env -u THOTH_CONFIG -u LAN_IP -u TAILSCALE_IP -u ALLOWED_DEV_ORIGINS \
+  launch frontend "$ROOT/frontend" env -u THOTH_CONFIG -u THOTH_SLACK_WEBHOOK_URL -u LAN_IP -u TAILSCALE_IP -u ALLOWED_DEV_ORIGINS \
     BACKEND_URL="http://127.0.0.1:$bport" PROCESS_TITLE="${fname:+$fname-dev}" \
     node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/node_modules/next/dist/bin/next" \
     dev -H 127.0.0.1 -p "$fport"
