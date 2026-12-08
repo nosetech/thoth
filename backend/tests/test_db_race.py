@@ -21,14 +21,17 @@ PID_FILE_SVC = (
 def insert_together(eng, table: str):
     """2 つのスレッドが ``table`` への INSERT の直前で待ち合わせる（競合を確実に起こす）。"""
     barrier = threading.Barrier(2)
+    arrived = []
 
     def hook(conn, cursor, statement, parameters, context, executemany):
         if statement.startswith(f"INSERT INTO {table} "):
+            arrived.append(statement)
             barrier.wait(timeout=5)
 
     event.listen(eng, "before_cursor_execute", hook)
     try:
         yield
+        assert len(arrived) == 2  # 競合を起こせていないテストを成功させない
     finally:
         event.remove(eng, "before_cursor_execute", hook)
 
@@ -48,6 +51,7 @@ def run_pair(fn):
     for t in threads:
         t.join(timeout=15)
     assert not errors
+    assert len(results) == 2  # 両方が完走した
     return results
 
 
