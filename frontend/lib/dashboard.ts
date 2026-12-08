@@ -3,7 +3,7 @@ import { hkey, type HealthSample, type HealthState, type ServiceHealth } from ".
 import { rkey, type ServiceRestart } from "./restart.ts";
 import { isScheduledAbnormal, type ScheduledJob } from "./scheduled.ts";
 import { errorsHref, type ServiceErrorSummary } from "./errors.ts";
-import { hasSecrets, secretCount, secretKinds, type Analysis } from "./ai.ts";
+import { hasUnackedSecrets, secretCount, secretKinds, type Analysis } from "./ai.ts";
 
 /** ダッシュボードが扱うアプリ（定義 + サービスの現在状態）。 */
 export type DashApp = { def: AppDef; statuses: ServiceStatus[] };
@@ -107,7 +107,7 @@ export type Sources = {
   /** 未確認の検知があるサービス（エラー検知 #16）。 */
   errors?: ServiceErrorSummary[];
   errorsErr?: boolean;
-  /** 機密情報が検出された AI 分析（#20）。 */
+  /** 機密情報が検出され、未確認の AI 分析（#20・#83）。 */
   secrets?: Analysis[];
   secretsErr?: boolean;
 };
@@ -127,7 +127,7 @@ export function buildAttention(apps: DashApp[], src: Sources): AttentionItem[] {
   if (!src.secretsErr) {
     for (const j of src.secrets ?? []) {
       const a = apps.find((x) => x.def.id === j.app_id);
-      if (!a || !hasSecrets(j)) continue;
+      if (!a || !hasUnackedSecrets(j)) continue;
       items.push({
         id: `${hkey(j.app_id, j.service_id)}#secret#${j.id}`,
         kind: "secret",

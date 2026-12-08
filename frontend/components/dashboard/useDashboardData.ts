@@ -58,7 +58,9 @@ export function useDashboardData(paused: boolean) {
       const jobsP = orNull(apiFetch<ScheduledJob[]>("/api/scheduled"));
       const errorsP = orNull(apiFetch<ErrorList>("/api/errors", { query: { limit: 1 } }));
       const secretsP = orNull(
-        apiFetch<AnalysisList>("/api/ai/analyses", { query: { sensitive_only: true, limit: 50 } }),
+        apiFetch<AnalysisList>("/api/ai/analyses", {
+          query: { sensitive_unacked_only: true, limit: 50 },
+        }),
       );
       const defs = await apiFetch<AppDef[]>("/api/apps");
       const views = await Promise.all(

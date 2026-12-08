@@ -37,6 +37,7 @@ cp .env.example .env && chmod 600 .env             # frontend の公開先IP・S
 | `LAN_IP` | 同一LAN内の別端末からアクセスする。自機のLAN IPを指定 |
 | `TAILSCALE_IP` | 外出先から Tailscale 経由でアクセスする。`tailscale ip -4` のIPを指定 |
 | `THOTH_SLACK_WEBHOOK_URL` | Slack の Incoming Webhook URL。未設定なら通知しないだけで起動する |
+| `BACKEND_PROCESS_NAME` / `FRONTEND_PROCESS_NAME` | `ps` 上のプロセス名。未設定なら `thoth-backend` / `thoth-frontend`、空文字なら変更しない |
 
 - `LAN_IP` と `TAILSCALE_IP` を両方指定すると起動時エラーになります（どちらか一方だけ指定）。どちらも未指定なら `127.0.0.1`（ローカルのみ）で待ち受けます。`0.0.0.0` は使いません。
 - backend は常に `127.0.0.1` で待ち受けます。ブラウザは frontend のポートだけにアクセスし、`/api/*` は frontend が backend へ中継します（ポートを変えてもビルドし直す必要はありません）。
@@ -94,4 +95,5 @@ cd thoth-<新version>
 - `db.path` / `log.dir` を絶対パスにしていて新旧が同じ場所を指す場合は、何も書き込まずに停止します。先に新側の `config/config.yaml` を用意して値を変えてから実行してください。
 - 旧バージョンと並行稼働する場合は、新側の `config/config.yaml` で `instance` / `backend.port` / `frontend.port` / `db.path` / `log.dir` を変更してください（自動では書き換えません）。
 - 引き継ぐのは展開先の `config/config.yaml` です。`THOTH_CONFIG` で別の場所の設定ファイルを使っている場合、そのファイルは引き継ぎの対象外です（新バージョンでも同じ `THOTH_CONFIG` を指定してください）。
+- 既存の展開先の `backend/` にファイルを上書きして更新する場合は、`uv sync --frozen` を必ず再実行してください。未実行だと、常時起動の backend は追加された依存（プロセス名の `setproctitle`）が無いため従来のプロセス名のまま起動し、ログに警告を出します。常時起動の frontend の名前は、`scripts/service.sh restart` で plist を作り直すと変わります。
 - 移行後、旧バージョンで `scripts/stop.sh`、新バージョンで `scripts/start.sh` を実行します。常時起動している場合は、旧展開先で `scripts/service.sh uninstall`、新展開先で `scripts/service.sh install` を実行します（`instance` が同じだと登録名が同じなので、旧サービスを上書きします）。

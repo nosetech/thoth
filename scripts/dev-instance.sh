@@ -6,7 +6,8 @@
 # stop は .dev-run/ の記録と一致するプロセスグループだけを止める。名前・ポートからの検索 kill はしない。
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# ROOT と resolve_process_name を使う
+source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 RUN_DIR="$ROOT/.dev-run"
 CONFIG="$RUN_DIR/config.yaml"
 PROD_BACKEND_PORT=8900
@@ -18,7 +19,12 @@ usage() {
   exit 1
 }
 
-rec() { echo "$RUN_DIR/$1.$2"; } # rec <backend|frontend> <pid|pgid>
+rec() { echo "$RUN_DIR/$1.$2"; } # rec <backend|frontend> <pid|pgid|start>
+
+# プロセスの起動時刻(PID の再利用を見分ける)。表示がロケール・タイムゾーンで変わらないように固定する
+proc_start() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null; }
+
+forget() { rm -f "$(rec "$1" pid)" "$(rec "$1" pgid)" "$(rec "$1" start)"; }
 
 # 記録された値を読む(ファイルは source せず、数字だけを受け付ける)
 read_rec() {
@@ -29,7 +35,8 @@ read_rec() {
   echo "$v"
 }
 
-# 記録の PID が生存し、PGID と目印(プロセス環境)が記録と一致する場合のみ成功。
+# 記録の PID が生存し、PGID と起動時刻が記録と一致する場合のみ成功。
+# 起動時刻の記録が無い(以前の版で起動した)場合は、目印(プロセス環境)で確認する。
 # 戻り値: 0=一致 / 1=記録なしまたは停止済み / 2=不一致(kill してはいけない)
 verify() {
   local svc=$1 pid pgid cur
@@ -40,6 +47,11 @@ verify() {
   [ "$cur" = "$pgid" ] || return 2
   [ "$pgid" = "$pid" ] || return 2
   [ "$pgid" != "$(ps -o pgid= -p $$ | tr -d ' ')" ] || return 2
+  # プロセス名を書き換える(#82)と ps eww に環境変数が出なくなるため、起動時刻で照合する
+  if [ -f "$(rec "$svc" start)" ]; then
+    [ "$(proc_start "$pid")" = "$(cat "$(rec "$svc" start)")" ] && return 0
+    return 2
+  fi
   # ps eww は環境変数をコマンド行の後ろに付けて表示する。npm はプロセス表示を書き換えて
   # 環境が見えなくなるため、同じグループのいずれかのプロセスに目印があればよい
   local m
@@ -76,12 +88,12 @@ check_port() {
   if [ "$v" = "$other" ]; then
     echo "$name は他方のポートと異なる値にしてください: $v" >&2; exit 1
   fi
-  if python3 -I -c 'import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(("127.0.0.1",int(sys.argv[1]))) else 1)' "$v"; then
+  if python3 -I -c 'import socket,sys; s=socket.socket(); sys.exit(0 if s.connect_ex(("127.0.0.1",int(sys.argv[1]))) == 0 else 1)' "$v"; then
     echo "$name のポート $v は使用中です" >&2; exit 1
   fi
 }
 
-# 新しいプロセスグループで起動し、PID/PGID を記録する。引数: サービス名 作業dir コマンド...
+# 新しいプロセスグループで起動し、PID/PGID/起動時刻を記録する。引数: サービス名 作業dir コマンド...
 # NODE_ENV は next dev を壊すので除外する。目印は環境変数で子孫にも引き継ぐ。
 launch() {
   local svc=$1 dir=$2; shift 2
@@ -90,6 +102,7 @@ launch() {
     >>"$RUN_DIR/$svc.log" 2>&1 </dev/null & echo $! >"$(rec "$svc" pid)")
   sleep 0.3
   ps -o pgid= -p "$(cat "$(rec "$svc" pid)")" | tr -d ' ' >"$(rec "$svc" pgid)"
+  proc_start "$(cat "$(rec "$svc" pid)")" >"$(rec "$svc" start)"
 }
 
 wait_http() { # wait_http <url> <秒>
@@ -118,10 +131,10 @@ cmd_start() {
       echo "$svc の記録が実プロセスと一致しません。$RUN_DIR を確認してください(kill はしません)" >&2; exit 1
     fi
   done
-  if [ ! -d "$ROOT/backend/.venv" ]; then
+  if [ ! -x "$ROOT/backend/.venv/bin/python" ]; then
     echo "backend/.venv がありません。先に (cd backend && uv sync) を実行してください" >&2; exit 1
   fi
-  if [ ! -d "$ROOT/frontend/node_modules" ]; then
+  if [ ! -f "$ROOT/frontend/node_modules/next/dist/bin/next" ]; then
     echo "frontend/node_modules がありません。先に (cd frontend && npm install) を実行してください" >&2; exit 1
   fi
 
@@ -131,7 +144,7 @@ cmd_start() {
   fport="${DEV_FRONTEND_PORT:-}"
   if [ -n "$fport" ]; then check_port DEV_FRONTEND_PORT "$fport" "$bport"; else fport="$(pick_port "$bport")"; fi
 
-  local name; name="dev-$(basename "$ROOT" | tr -c 'A-Za-z0-9._-\n' '-')"
+  local name; name="dev-$(basename "$ROOT" | tr -c 'A-Za-z0-9._\n-' '-')"
   mkdir -p "$RUN_DIR"
   cat >"$CONFIG" <<YAML
 # scripts/dev-instance.sh start が毎回生成する動作確認用設定(編集しても上書きされる)
@@ -155,10 +168,19 @@ YAML
   # 運用の apps.yaml は読まない(登録アプリを誤って操作しないよう、空の定義を置く)
   [ -f "$RUN_DIR/apps.yaml" ] || echo 'apps: []' >"$RUN_DIR/apps.yaml"
 
+  # ps 上のプロセス名(#82)。運用インスタンスと区別できるよう -dev を付ける(空文字なら上書きしない)
+  local bname fname
+  bname="$(resolve_process_name BACKEND_PROCESS_NAME thoth-backend)"
+  fname="$(frontend_process_name)"
+
   # 運用 shell から継承した値を参照しないよう、必要なものだけ明示して渡す
-  launch backend "$ROOT/backend" env -u LAN_IP -u TAILSCALE_IP THOTH_CONFIG="$CONFIG" uv run python -m thoth.main
-  launch frontend "$ROOT/frontend" env -u THOTH_CONFIG -u LAN_IP -u TAILSCALE_IP -u ALLOWED_DEV_ORIGINS \
-    BACKEND_URL="http://127.0.0.1:$bport" npm run dev -- -H 127.0.0.1 -p "$fport"
+  launch backend "$ROOT/backend" env -u LAN_IP -u TAILSCALE_IP THOTH_CONFIG="$CONFIG" \
+    BACKEND_PROCESS_NAME="${bname:+$bname-dev}" \
+    "$ROOT/backend/.venv/bin/python" -m thoth.main
+  launch frontend "$ROOT/frontend" env -u THOTH_CONFIG -u THOTH_SLACK_WEBHOOK_URL -u LAN_IP -u TAILSCALE_IP -u ALLOWED_DEV_ORIGINS \
+    BACKEND_URL="http://127.0.0.1:$bport" PROCESS_TITLE="${fname:+$fname-dev}" \
+    node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/node_modules/next/dist/bin/next" \
+    dev -H 127.0.0.1 -p "$fport"
 
   local ok=1
   wait_http "http://127.0.0.1:$bport/api/health" 30 || { echo "警告: backend の /api/health が 200 を返しません" >&2; ok=0; }
@@ -176,10 +198,10 @@ cmd_stop() {
     rc=0; verify "$svc" || rc=$?
     if [ "$rc" = 1 ]; then
       echo "$svc は起動していません"
-      rm -f "$(rec "$svc" pid)" "$(rec "$svc" pgid)"
+      forget "$svc"
       continue
     elif [ "$rc" = 2 ]; then
-      echo "$svc: 記録(PID/PGID/目印)が実プロセスと一致しないため停止しません" >&2
+      echo "$svc: 記録(PID/PGID/起動時刻)が実プロセスと一致しないため停止しません" >&2
       failed=1; continue
     fi
     pgid="$(read_rec "$svc" pgid)"
@@ -191,7 +213,7 @@ cmd_stop() {
     if kill -0 -- "-$pgid" 2>/dev/null; then
       kill -KILL -- "-$pgid" 2>/dev/null || true
     fi
-    rm -f "$(rec "$svc" pid)" "$(rec "$svc" pgid)"
+    forget "$svc"
     echo "$svc を停止しました"
   done
   exit "$failed"

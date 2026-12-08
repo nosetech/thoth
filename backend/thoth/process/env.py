@@ -12,6 +12,8 @@ from thoth.apps.schema import App, ProcessService
 ALLOWED_THOTH_VARS = ("LAN_IP", "TAILSCALE_IP")
 # thoth 自身の秘密情報。管理対象アプリ・ヘルスチェックの子プロセスには渡さない
 SECRET_THOTH_VARS = ("THOTH_SLACK_WEBHOOK_URL",)
+# thoth 自身のプロセス名の設定（#82）。同名の変数を使うアプリに引き継がない
+PROCESS_NAME_THOTH_VARS = ("BACKEND_PROCESS_NAME", "FRONTEND_PROCESS_NAME")
 _VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
@@ -35,7 +37,7 @@ def build_env(
     """(子プロセスの環境変数, 定義済み env) を返す。
 
     thoth の LAN_IP / TAILSCALE_IP は選択中モードが参照した場合のみ子に渡す。
-    thoth の秘密情報（Slack の Webhook URL）は子に渡さない。
+    thoth の秘密情報（Slack の Webhook URL）とプロセス名の設定は子に渡さない。
     定義済み env は argv の ``${VAR}`` 展開元になる。
     """
     src = os.environ if thoth_env is None else thoth_env
@@ -57,9 +59,8 @@ def build_env(
             if ip.is_unspecified or ip.is_multicast or ip.is_loopback:
                 # 0.0.0.0 等は全インターフェースへ公開してしまうため不可
                 raise ProcessConfigError(f"{name} に使えない IP アドレスです")
-    child = {
-        k: v for k, v in src.items() if k not in ALLOWED_THOTH_VARS and k not in SECRET_THOTH_VARS
-    }
+    excluded = {*ALLOWED_THOTH_VARS, *SECRET_THOTH_VARS, *PROCESS_NAME_THOTH_VARS}
+    child = {k: v for k, v in src.items() if k not in excluded}
     child.update(merged)
     return child, merged
 

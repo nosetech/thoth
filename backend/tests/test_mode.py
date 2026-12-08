@@ -103,3 +103,10 @@ def test_set_mode_allows_lan_vpn_origin(api, monkeypatch, origin, expected):
     headers = {"Origin": origin, "X-Thoth-Request": "1"}
     r = api.put("/api/apps/demo/mode", json={"mode": "local"}, headers=headers)
     assert r.status_code == expected
+
+
+def test_process_name_settings_not_passed_to_apps(tmp_path):
+    a = make_apps(tmp_path, "- {id: web, kind: process, start: [x]}\n", extra=MODES)
+    src = {"BACKEND_PROCESS_NAME": "thoth-backend", "FRONTEND_PROCESS_NAME": "x", "PATH": "/bin"}
+    env, _ = build_env(a, a.services[0], "local", src)
+    assert env == {"PATH": "/bin"}

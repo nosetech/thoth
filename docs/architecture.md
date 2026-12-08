@@ -452,7 +452,8 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 ## 機密情報の検出と通知
 - AI の検出に加え、**ルールベース**（`ai/sensitive.py`。API キー・トークン・パスワード・秘密鍵・Bearer・JWT・URL 内の認証情報など）でも前後のログを走査し、結果を統合する（AI の見落としを補う）。種別は `api_key` / `token` / `password` / `private_key` / `other`。
 - **AI（claude CLI）へはログをそのまま渡す**（issue の決定。機密情報を検出するために必要）。一方、thoth が**保存・表示・通知する値は常に伏せ字**（`●●●●`。先頭 2 文字だけ残す）: `ai_analysis.line`（検知行）も保存時に伏せ、AI の応答の抜粋も伏せ字処理を通す（伏せ字の無い抜粋は「抜粋は表示しません」にする）。なお既存の ERRORS 検知結果（#16）の行は元から生のまま（別 issue の範囲）。
-- 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。
+- 検出があれば Slack に 1 通通知（Webhook 未設定なら通知しない。URL・値は出さない）。UI は ERRORS 上部の警告バナー、「AI 分析」タブのバッジ、ダッシュボードの「要対応」（「機密情報の検出」）に出す。これらの対象は**未確認**の検出だけ。
+- **確認済み（#83）**: 分析結果の「機密情報の検出」欄の「確認済みにする」（確認ダイアログあり。取り消しは無い）で `ai_analysis.sensitive_acknowledged_at`（マイグレーション 0012）を記録する。結果やログを開いただけでは確認済みにしない。検知結果（`error_event.acknowledged_at`）の確認済みとは別に管理する。同じ検知（`event_id`。保持期間後の id 再利用に備えて app / service / ルール名 / ファイル名 / 検知行の一致と、検知日時以降に作られたことも条件）の、その分析以前の未確認の検出もまとめて確認済みにし、後の再分析で検出されれば改めて警告する。検出の記録は残り、履歴・結果には「確認済み」と表示する（「機密情報ありのみ」の絞り込みには含む）。ログファイル内の文字列は変更しない。Slack 通知は変わらない。デザインは `docs/design-prompt-ui-ai-secret-ack.md` の指示で追加したもの。
 
 ## 設定（`config.yaml` の `ai`）
 `command`（既定 `claude`）・`timeout`（300 秒）・`context_lines`（200）・`retention_days`（30）・`model`（省略可）。
@@ -461,12 +462,13 @@ ERRORS 画面で選んだ検知結果（#16）1 件を Claude Code CLI（`claude
 | メソッド・パス | 内容 |
 |---|---|
 | `POST /api/ai/analyses` | `{"event_id": n}` で分析ジョブを作る（202。CSRF 必須）。同じ検知に pending / running があれば 409、検知がなければ 404 |
-| `GET /api/ai/analyses` | ジョブ一覧（新しい順）。`status` / `sensitive_only` / `event_id` / `limit`。応答は `analyses` / `total` / `summary`（件数・実行中・失敗・機密情報あり）/ `slack_enabled` |
+| `GET /api/ai/analyses` | ジョブ一覧（新しい順）。`status` / `sensitive_only`（確認済みを含む）/ `sensitive_unacked_only`（未確認だけ）/ `event_id` / `limit`。応答は `analyses` / `total` / `summary`（件数・実行中・失敗・未確認の機密情報あり）/ `slack_enabled` |
 | `GET /api/ai/analyses/{id}` | 1 件 |
+| `POST /api/ai/analyses/{id}/ack-sensitive` | 機密情報の検出を確認済みにする（CSRF 必須。#83）。分析がなければ 404、成功していないか検出がなければ 422。再実行しても最初の日時を保つ。応答は更新後の分析 |
 
 ## UI
 - `/errors`: 検知結果の各行に「AI で分析」（分析済みの行は状態バッジと「結果を見る」）。結果は cosmic-ui の `Sheet`（右側）。「AI 分析」タブに履歴（状態・機密情報ありで絞り込み）。5 秒ポーリングで状態を更新（完了・失敗は 1 回だけ読み上げ）。
-- デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。
+- デザインとの差分: 検知行の行番号は持たない（ファイル名のみ）。モバイルでもシートは右側（下から開く形にはしない）。Slack 通知の案内は `config.yaml` の項目ではなく Webhook 環境変数（`THOTH_SLACK_WEBHOOK_URL`）の有無を示す。成功時の読み上げ領域は `Sheet` の中に置く（開いている間、外側は支援技術から隠れるため）。失敗の種別は backend の `failure_kind`（デザインの `rate_limit` / `cli_exit` / `parse` は `usage_limit` / `cli_error` / `bad_output`）。
 
 ## 改善 issue の作成（#71）
 分析結果（成功し、原因の推定か対処の提案が 1 件以上あるもの）から、対象アプリのリポジトリに「改善点の検討・修正」を依頼する issue を作る（実装: `backend/thoth/ai/issue.py`、`backend/thoth/api/ai.py`、`frontend/components/ErrorsAiIssue.tsx`）。デザインは `docs/design-prompt-ui-ai-issue.md` の指示で追加したもの。
@@ -536,8 +538,8 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - **バージョン**: 正は `backend/pyproject.toml`。`frontend/package.json` は追従し、`release.yml` がタグと 3 者の一致を検証する。
 - **ワークフロー**（`.github/workflows/release.yml`、`v*.*.*` タグの push）: validate-version（タグ・`pyproject.toml`・`package.json` のバージョン一致、タグが `master` 上・merge commit でない・件名が `v<version> リリース` で始まる・本文が空でない）→ backend（`uv lock --check`・ruff・pytest）/ frontend（format・lint・typecheck・test・build。standalone に含まれるネイティブモジュールを macOS 向けにするため `macos-latest` でビルド）→ package-and-release（tarball 組み立て、必須ファイルの欠落・利用者固有ファイル（`.env`・設定・DB・PID）の混入の検査、リリースノート＝タグが指すコミットの本文、`gh release create`）。`concurrency` で同じタグの二重実行を防ぐ（キャンセルしない）。リリース PR は squash merge で、件名・本文を編集してマージする（`CONTRIBUTING.md`）。
 - **`/api/*` の中継**: Route Handler が実行時に `BACKEND_URL` を読むため、ポートを変えてもビルドし直す必要はない（`rewrites` は使わない）。
-- **起動**（`dist/scripts/start.sh`）: 展開先直下の `.env` から `LAN_IP` / `TAILSCALE_IP` だけを読む（`lib.sh` の `load_env_file`。`source` せず `KEY=VALUE` を解釈し、起動時の環境変数を優先）。Webhook URL は export せず backend が `.env` から直接読む（export すると管理対象アプリの環境に渡るため。`build_env` も多層防御として子プロセスの環境から `THOTH_SLACK_WEBHOOK_URL` を除く）。backend は `uv run python -m thoth.main`、frontend は `node <ROOT>/frontend/server.js`（`NODE_ENV=production`・`HOSTNAME`・`PORT`・`BACKEND_URL`。Webhook URL は渡さない）。`server.js` を絶対パスで渡すのは、Next.js が設定するプロセス名が元の argv より長いと macOS の `ps` に環境変数が表示されるため。起動前検査（launchd 登録済み・起動済み・ポート使用中）は開発用と共通（`lib.sh` の `guard_start` / `check_port_free`）。
-- **常時起動**: `dist/scripts/service.sh` は前提検査（`backend/.venv`・`frontend/server.js`・`node`・`uv`）だけを定義し、本体は開発用と共通の `scripts/service_common.sh`。frontend の plist（`dist/scripts/com.nosetech.thoth.frontend.plist.example`）は `node server.js` を起動する。Webhook URL は plist に埋め込まない（backend が `.env` から読む）。backend の plist には `THOTH_CONFIG` と、指定があれば `LAN_IP` / `TAILSCALE_IP` を入れる（管理対象アプリの起動モードの `${LAN_IP}` 展開を `start.sh` 起動時と揃える。開発用も同じ）。
+- **起動**（`dist/scripts/start.sh`）: 展開先直下の `.env` から `LAN_IP` / `TAILSCALE_IP` だけを読む（`lib.sh` の `load_env_file`。`source` せず `KEY=VALUE` を解釈し、起動時の環境変数を優先）。Webhook URL は export せず backend が `.env` から直接読む（export すると管理対象アプリの環境に渡るため。`build_env` も多層防御として子プロセスの環境から `THOTH_SLACK_WEBHOOK_URL` を除く）。backend は `backend/.venv/bin/python -m thoth.main`（`uv run` を介さない。#82）、frontend は `node --require <ROOT>/scripts/set_process_title.cjs <ROOT>/frontend/server.js`（`NODE_ENV=production`・`HOSTNAME`・`PORT`・`BACKEND_URL`。Webhook URL は渡さない）。`server.js` を絶対パスで渡すのは、Next.js が設定するプロセス名が元の argv より長いと macOS の `ps` に環境変数が表示されるため。起動前検査（launchd 登録済み・起動済み・ポート使用中）は開発用と共通（`lib.sh` の `guard_start` / `check_port_free`）。
+- **常時起動**: `dist/scripts/service.sh` は前提検査（`backend/.venv`・`frontend/server.js`・`node`・`uv`）だけを定義し、本体は開発用と共通の `scripts/service_common.sh`。frontend の plist（`dist/scripts/com.nosetech.thoth.frontend.plist.example`）は `node --require … server.js` を起動する。Webhook URL は plist に埋め込まない（backend が `.env` から読む）。backend の plist には `THOTH_CONFIG` と、指定があれば `LAN_IP` / `TAILSCALE_IP` を入れる（管理対象アプリの起動モードの `${LAN_IP}` 展開を `start.sh` 起動時と揃える。開発用も同じ）。
 - **引き継ぎ**（`dist/scripts/migrate.sh <旧展開先> [--with-logs] [--force]`）: 書き込む前に、旧 `config.yaml` を新バージョンのローダーで検証し、旧 DB の `alembic_version` が新バージョンの既知のリビジョンか確認し、`db.path` / `log.dir` が新旧で同じファイルを指していないか・新バージョンが起動中でないかを確認する（いずれかに該当すれば何も書かずに停止）。DB の読み取り・コピーは新バージョンの Python の `sqlite3`（オンラインバックアップ。`sqlite3` コマンドは不要）。`config.yaml`（並行稼働時に衝突する `instance` / ポート / `db.path` は警告のみ。新旧の `config.yaml.example` の差分をヒント表示）、アプリ定義（`apps.path` の解決先と同階層の `apps.d/*.yaml`。展開先外の絶対パスならコピーしない。コピー後に新バージョンのローダーで検証し、不正なら警告）、DB（`--force` の退避では `-wal` / `-shm` も同じ名前で退避）、`.env`（権限を維持。値は出力しない）、`logs/`（`--with-logs`。PID ファイルは除く）。既存ファイルはスキップ、`--force` で `.bak-<timestamp>` に退避。旧展開先は変更しない。
 - **リリース準備**: `.claude/skills/release-prepare`（`disable-model-invocation: true`）。`release/v<version>` → `master` 宛 PR まで。手順と `dist/` の対応表は `CONTRIBUTING.md`。
 
@@ -551,3 +553,20 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - **通知ループの防止**: Slack 通知の失敗は `thoth.notify` が ERROR ログに出すため、THOTH の `error_rules` で `thoth.notify` のログ行を `exclude` する（検知 → 通知 → 失敗 → 検知のループを作らない）。通知側の `notify.cooldown` も併用される。
 - **設定**: `config.yaml` の `self_monitor.enabled`（既定 true）。false で従来どおり。未知キーはエラー。
 - **UI**: THOTH は LOGS / ERRORS / RESOURCES の先頭に「組み込み」バッジ付きで並ぶ。APPS・ダッシュボードには出ず、RESOURCES の「APPS で確認」も出さない。デザインは `docs/design-prompt-ui-self-monitor.md`。
+
+# プロセス名（#82）
+
+`ps` で他の Next.js / Python アプリと区別できるように、thoth 自身のプロセス名を変える。名前は人が見分けるためだけのもので、**停止処理は名前で探さない**（PID ファイル・記録した PID / PGID を使う。`pkill` / `killall` / ポート検索はしない）。管理対象アプリ（`apps.yaml`）のプロセスは対象外で、下記の 2 変数は子プロセスの環境から除く（`build_env`）。
+
+| プロセス | 変数（環境変数 → `.env` → 既定の順） | 既定値 | 空文字 |
+|---|---|---|---|
+| backend | `BACKEND_PROCESS_NAME` | `thoth-backend` | `python …` のまま |
+| frontend | `FRONTEND_PROCESS_NAME` | `thoth-frontend` | `next-server (v…)` などのまま |
+
+- **backend**（`thoth/procname.py`）: `thoth.main.run` のログ設定直後に `setproctitle` で設定する。未インストール・設定失敗は警告ログのみで起動を続ける。`.env` は backend が直接読む。`uv run` で起動した場合、親の `uv` は改名されない（改名されるのは子の Python）。launchd の plist には、`install` / `restart` 時に環境変数 `BACKEND_PROCESS_NAME` が指定されていた場合だけ引き継ぐ。
+- **frontend**（`scripts/set_process_title.cjs`）: `node --require <絶対パス>` で事前読み込みし、`PROCESS_TITLE` を `process.title` に設定して setter を無効化する（Next.js の書き戻しを防ぐ）。名前の解決は `scripts/lib.sh` の `frontend_process_name`。`start.sh`・`dev-instance.sh`・launchd の plist（開発用・配布版）で共通。
+- **uv run を介さない（backend）**: `uv run` は子プロセスとして Python を起こすため、`$!` で記録する PID が `uv` のものになり、PID ファイルの PID の名前が変わらない（改名されるのは子の Python だけ）。開発用・配布版の `start.sh` と `dev-instance.sh` は `backend/.venv/bin/python -m thoth.main` を直接実行する（launchd の plist と同じ。venv が無ければ `uv sync` を案内して止める。`lib.sh` の `backend_python` / `require_backend_python`）。
+- **npm を介さない**: `npm run` はサーバーを子プロセスにするため、PID ファイルが npm の PID になり、名前も変わらない。開発用の起動も `node … next/dist/bin/next <start|dev>` を直接実行する（`start` は `NODE_ENV=production`、`dev` は `NODE_ENV` なし）。`next dev` はサーバーを子プロセスにするが、`--require` を引き継ぐので親子とも同じ名前になる。
+- **環境変数の漏えい防止**: macOS では `process.title` が元の argv より長いと `ps` に環境変数が表示される。そのため `--require` は `NODE_OPTIONS` ではなく引数で絶対パスを渡し、事前読み込みスクリプトは argv0・node の引数・スクリプトのファイル名のバイト長の合計（区切りは数えない）を超える名前を切り詰める。
+- **動作確認用インスタンス**（`scripts/dev-instance.sh`）: 名前に `-dev` を付ける。改名すると `ps eww` に環境変数が出なくなるため、停止前の本人確認は PID・PGID・**起動時刻**の一致で行う（起動時刻の記録が無い、以前の版で起動したインスタンスは従来の環境変数の目印で確認する）。
+- Linux での `ps` 表示は未検証（運用は macOS 前提）。

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronRight,
@@ -39,6 +39,7 @@ import {
   fmtDur,
   filterAnalyses,
   hasSecrets,
+  hasUnackedSecrets,
   jobDuration,
   repoFromIssueUrl,
   secretCount,
@@ -75,12 +76,14 @@ export function AiBadge({ a, now }: { a: Analysis; now: number }) {
   );
 }
 
-export function SecretBadge({ n }: { n: number }) {
+export function SecretBadge({ n, acked }: { n: number; acked: boolean }) {
   if (n <= 0) return null;
   return (
-    <Badge tone="danger">
+    <Badge tone={acked ? "muted" : "danger"}>
       <Lock size={12} aria-hidden="true" />
-      <span>機密情報 {n} 件</span>
+      <span>
+        機密情報 {n} 件{acked ? "(確認済み)" : ""}
+      </span>
     </Badge>
   );
 }
@@ -128,6 +131,146 @@ function Section({
 const CODE =
   "border-primary/20 bg-background/60 border px-2 py-1 font-mono text-xs break-all whitespace-pre-wrap";
 
+/** 確認済みにする操作の状態（送信中・失敗）。対象の分析の id を持つ。 */
+export type SecretAckState = { id: number; phase: "busy" | "error" } | null;
+
+/** 分析結果の「機密情報の検出」欄。確認済みにする操作を持つ（#83）。 */
+function SecretSection({
+  job,
+  slackEnabled,
+  ack,
+  onAck,
+}: {
+  job: Analysis;
+  slackEnabled: boolean;
+  ack: "busy" | "error" | null;
+  onAck: () => void;
+}) {
+  const ackedAt = job.sensitive_acknowledged_at;
+  const doneRef = useRef<HTMLDivElement>(null);
+  const requested = useRef(false); // この欄の操作を送信したか
+  // 読み上げ領域は Sheet の中に置く（Sheet を開いている間、外側は支援技術から隠れる）
+  const [live, setLive] = useState("");
+  // この欄の操作で確認済みになったときだけ、フォーカスを確認済みの表示へ移す。
+  // 確認ダイアログが閉じるときのフォーカス復帰より後に移すため、1 テンポ遅らせる
+  useEffect(() => {
+    if (ack) requested.current = ack === "busy";
+  }, [ack]);
+  useEffect(() => {
+    if (!ackedAt || !requested.current) return;
+    const t = setTimeout(() => {
+      setLive("機密情報の検出を確認済みにしました");
+      doneRef.current?.focus();
+    }, 100);
+    return () => clearTimeout(t);
+  }, [ackedAt]);
+
+  return (
+    <Section id="ai-sec" title="機密情報の検出">
+      <span className="sr-only" aria-live="polite" aria-atomic="true">
+        {live}
+      </span>
+      {job.sensitive.length === 0 ? (
+        <p className="flex items-center gap-1.5 text-sm text-teal-300">
+          <Check size={15} aria-hidden="true" />
+          機密情報らしき文字列は検出されませんでした
+        </p>
+      ) : (
+        <>
+          {ackedAt ? (
+            <div
+              ref={doneRef}
+              tabIndex={-1}
+              className="focus-visible:outline-primary flex flex-col items-start gap-2 outline-none focus-visible:outline-2"
+            >
+              <Badge tone="muted">
+                <Check size={12} aria-hidden="true" />
+                <span>確認済み {absTime(ackedAt)}</span>
+              </Badge>
+              <p className="text-foreground/80 text-sm">
+                <b>{secretCount(job)} 件</b>
+                の機密情報らしき文字列が検出され、確認済みです。検出の記録として内容を残しています。
+              </p>
+            </div>
+          ) : (
+            <p className="flex items-start gap-1.5 text-sm text-rose-300">
+              <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>
+                <b>{secretCount(job)} 件</b>
+                の機密情報らしき文字列が検出されました。ログには機密情報が含まれない前提のため、異常として扱います。対象のログを確認してください。
+              </span>
+            </p>
+          )}
+          <p className="text-foreground/60 text-xs">種別: {secretKinds(job.sensitive)}</p>
+          <ul className="flex flex-col gap-2">
+            {job.sensitive.map((f, i) => (
+              <li key={i} className="flex flex-col gap-1">
+                <span className="flex flex-wrap items-center gap-2">
+                  <Badge tone={ackedAt ? "muted" : "danger"}>
+                    <Lock size={12} aria-hidden="true" />
+                    <span>{KIND_LABEL[f.kind] ?? f.kind}</span>
+                  </Badge>
+                  <span className="text-foreground/60 font-mono text-xs">
+                    {job.file_name}
+                    {f.count > 1 ? ` ・ ${f.count} 件` : ""}
+                  </span>
+                </span>
+                <code className={CODE}>{f.excerpt}</code>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs">
+            {slackEnabled ? (
+              <>
+                <Check size={13} className="me-1 inline" aria-hidden="true" />
+                Slack に通知しました
+              </>
+            ) : (
+              <span className="text-foreground/60">
+                Slack 通知は無効です(THOTH_SLACK_WEBHOOK_URL が未設定)
+              </span>
+            )}
+          </p>
+          {ack === "error" && !ackedAt && (
+            <p role="alert" className="flex items-start gap-1.5 text-sm text-rose-300">
+              <CircleX size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+              <span>確認済みにできませんでした。時間をおいて再試行してください。</span>
+            </p>
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={`/logs?${new URLSearchParams({
+                app: job.app_id,
+                service: job.service_id,
+                file: job.file_name,
+              }).toString()}`}
+              className="focus-visible:outline-primary text-primary-foreground border-primary/50 hover:bg-primary/10 inline-flex items-center gap-1.5 border px-4 py-1.5 text-xs outline-none focus-visible:outline-2"
+            >
+              <ScrollText size={14} aria-hidden="true" />
+              ログで確認
+            </Link>
+            {!ackedAt && (
+              <Button
+                type="button"
+                variant="success"
+                className={SMALL}
+                disabled={ack === "busy"}
+                onClick={onAck}
+                aria-label="機密情報の検出を確認済みにする"
+              >
+                {ack === "busy" ? <Spinner size={14} /> : <Check size={14} aria-hidden="true" />}
+                <span className="ms-1.5">
+                  {ack === "busy" ? "確認済みにしています…" : "確認済みにする"}
+                </span>
+              </Button>
+            )}
+          </div>
+        </>
+      )}
+    </Section>
+  );
+}
+
 /** 分析結果（cosmic-ui の Sheet。右側に開く）。 */
 export function AiSheet({
   job,
@@ -135,18 +278,22 @@ export function AiSheet({
   now,
   slackEnabled,
   busy,
+  secretAck,
   onClose,
   onReanalyze,
   onCreateIssue,
+  onAckSecret,
 }: {
   job: Analysis | null;
   jobs: Analysis[];
   now: number;
   slackEnabled: boolean;
   busy: boolean;
+  secretAck: SecretAckState;
   onClose: () => void;
   onReanalyze: (a: Analysis) => void;
   onCreateIssue: (a: Analysis) => void;
+  onAckSecret: (a: Analysis) => void;
 }) {
   const where = job ? `${job.app_name} / ${job.service_name}` : "";
   const dur = job ? jobDuration(job, now) : null;
@@ -273,69 +420,13 @@ export function AiSheet({
                   )}
                   <IssueBlock job={job} onCreate={() => onCreateIssue(job)} />
                 </Section>
-                <Section id="ai-sec" title="機密情報の検出">
-                  {job.sensitive.length === 0 ? (
-                    <p className="flex items-center gap-1.5 text-sm text-teal-300">
-                      <Check size={15} aria-hidden="true" />
-                      機密情報らしき文字列は検出されませんでした
-                    </p>
-                  ) : (
-                    <>
-                      <p className="flex items-start gap-1.5 text-sm text-rose-300">
-                        <TriangleAlert size={16} className="mt-0.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          <b>{secretCount(job)} 件</b>
-                          の機密情報らしき文字列が検出されました。ログには機密情報が含まれない前提のため、異常として扱います。対象のログを確認してください。
-                        </span>
-                      </p>
-                      <p className="text-foreground/60 text-xs">
-                        種別: {secretKinds(job.sensitive)}
-                      </p>
-                      <ul className="flex flex-col gap-2">
-                        {job.sensitive.map((f, i) => (
-                          <li key={i} className="flex flex-col gap-1">
-                            <span className="flex flex-wrap items-center gap-2">
-                              <Badge tone="danger">
-                                <Lock size={12} aria-hidden="true" />
-                                <span>{KIND_LABEL[f.kind] ?? f.kind}</span>
-                              </Badge>
-                              <span className="text-foreground/60 font-mono text-xs">
-                                {job.file_name}
-                                {f.count > 1 ? ` ・ ${f.count} 件` : ""}
-                              </span>
-                            </span>
-                            <code className={CODE}>{f.excerpt}</code>
-                          </li>
-                        ))}
-                      </ul>
-                      <p className="text-xs">
-                        {slackEnabled ? (
-                          <>
-                            <Check size={13} className="me-1 inline" aria-hidden="true" />
-                            Slack に通知しました
-                          </>
-                        ) : (
-                          <span className="text-foreground/60">
-                            Slack 通知は無効です(THOTH_SLACK_WEBHOOK_URL が未設定)
-                          </span>
-                        )}
-                      </p>
-                      <div>
-                        <Link
-                          href={`/logs?${new URLSearchParams({
-                            app: job.app_id,
-                            service: job.service_id,
-                            file: job.file_name,
-                          }).toString()}`}
-                          className="focus-visible:outline-primary text-primary-foreground border-primary/50 hover:bg-primary/10 inline-flex items-center gap-1.5 border px-4 py-1.5 text-xs outline-none focus-visible:outline-2"
-                        >
-                          <ScrollText size={14} aria-hidden="true" />
-                          ログで確認
-                        </Link>
-                      </div>
-                    </>
-                  )}
-                </Section>
+                <SecretSection
+                  key={job.id}
+                  job={job}
+                  slackEnabled={slackEnabled}
+                  ack={secretAck?.id === job.id ? secretAck.phase : null}
+                  onAck={() => onAckSecret(job)}
+                />
                 <div className="mt-6">
                   <Button
                     type="button"
@@ -460,21 +551,22 @@ export function AiHistory({
         >
           {list.map((a) => {
             const ns = hasSecrets(a) ? secretCount(a) : 0;
+            const acked = ns > 0 && !hasUnackedSecrets(a);
             const dur = jobDuration(a, now);
             return (
               <li key={a.id} className="relative">
                 <button
                   type="button"
                   onClick={() => onOpen(a.id)}
-                  aria-label={`${a.app_name} / ${a.service_name} の AI 分析(${STATUS_LABEL[a.status]}${ns ? `・機密情報 ${ns} 件` : ""}${a.issue_url ? `・issue #${a.issue_number} 作成済み` : ""})を開く`}
+                  aria-label={`${a.app_name} / ${a.service_name} の AI 分析(${STATUS_LABEL[a.status]}${ns ? `・機密情報 ${ns} 件${acked ? "(確認済み)" : ""}` : ""}${a.issue_url ? `・issue #${a.issue_number} 作成済み` : ""})を開く`}
                   className={`focus-visible:outline-primary hover:bg-primary/5 flex w-full items-center gap-3 border-l-4 p-3 text-start outline-none focus-visible:outline-2 ${
-                    ns ? "border-l-destructive" : "border-l-transparent"
+                    ns && !acked ? "border-l-destructive" : "border-l-transparent"
                   }`}
                 >
                   <span className="flex min-w-0 flex-1 flex-col gap-1.5">
                     <span className="flex flex-wrap items-center gap-2">
                       <AiBadge a={a} now={now} />
-                      <SecretBadge n={ns} />
+                      <SecretBadge n={ns} acked={acked} />
                       {a.issue_url && <IssueBadge n={a.issue_number} />}
                       <span className="font-mono text-sm font-bold">
                         {a.app_name} / {a.service_name}
@@ -513,7 +605,7 @@ export function AiHistory({
   );
 }
 
-/** ERRORS 画面上部の、機密情報の検出の警告バナー。 */
+/** ERRORS 画面上部の、機密情報の検出の警告バナー（未確認のものだけ）。 */
 export function SecretBanner({
   jobs,
   slackEnabled,
@@ -523,7 +615,7 @@ export function SecretBanner({
   slackEnabled: boolean;
   onOpen: (id: number) => void;
 }) {
-  const secret = jobs.filter(hasSecrets);
+  const secret = jobs.filter(hasUnackedSecrets);
   if (secret.length === 0) return null;
   const total = secret.reduce((n, j) => n + secretCount(j), 0);
   return (

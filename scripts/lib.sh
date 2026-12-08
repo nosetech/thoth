@@ -32,6 +32,15 @@ resolve_frontend_host() {
   if [ -n "$lan" ] || [ -n "$ts" ]; then FRONTEND_PUBLIC=1; else FRONTEND_PUBLIC=0; fi
 }
 
+# backend の起動に使う python。PID ファイルにはサーバー自身の PID を記録するため、`uv run` は使わない
+# (uv が子プロセスとして python を起こし、記録される PID が uv のものになって ps の名前が変わらない。#82)。
+backend_python() { echo "$ROOT/backend/.venv/bin/python"; }
+
+# backend の仮想環境が無ければメッセージを出してエラー終了する。
+require_backend_python() {
+  [ -x "$(backend_python)" ] || { echo "backend の依存が未導入です。backend/ で uv sync を実行してください" >&2; exit 1; }
+}
+
 pid_file() { echo "$PID_DIR/thoth.$INSTANCE.$1.pid"; }
 
 is_running() {
@@ -63,18 +72,15 @@ guard_start() {
   fi
 }
 
-# 展開先直下の .env から frontend の公開先(LAN_IP / TAILSCALE_IP)だけを読み込んで export する
-# (配布版の start.sh / service.sh が使う)。起動時に設定済みの環境変数は .env より優先する。
+# 展開先直下の .env から指定キーの値を出力する。キーが無ければ失敗する(同じキーは後の行が優先)。
 # .env は source せず(シェルとして実行しない)、KEY=VALUE の行だけを解釈する。
-# THOTH_SLACK_WEBHOOK_URL などの秘密情報は export しない(backend が .env から直接読む。
-# export すると thoth が起動する管理対象アプリやヘルスチェックの環境にまで渡ってしまう)。
-load_env_file() {
-  local f="$ROOT/.env" line key value lan="" ts=""
-  [ -f "$f" ] || return 0
-  local re='^[[:space:]]*(export[[:space:]]+)?(LAN_IP|TAILSCALE_IP)[[:space:]]*=[[:space:]]*(.*)$'
+dotenv_value() {
+  local f="$ROOT/.env" line value result="" found=1
+  [ -f "$f" ] || return 1
+  local re="^[[:space:]]*(export[[:space:]]+)?$1[[:space:]]*=[[:space:]]*(.*)\$"
   while IFS= read -r line || [ -n "$line" ]; do
     [[ $line =~ $re ]] || continue
-    key=${BASH_REMATCH[2]} value=${BASH_REMATCH[3]}
+    value=${BASH_REMATCH[2]}
     case "$value" in
       \"*) value=${value:1} value=${value%%\"*} ;; # 引用符で囲んだ値(後ろのコメントは無視)
       \'*) value=${value:1} value=${value%%\'*} ;;
@@ -82,8 +88,37 @@ load_env_file() {
       *) value="${value%%[[:space:]]#*}" ;; # 行末コメント
     esac
     value="${value%"${value##*[![:space:]]}"}" # 末尾の空白
-    if [ "$key" = LAN_IP ]; then lan=$value; else ts=$value; fi
+    result=$value found=0
   done <"$f"
-  if [ -z "${LAN_IP+x}" ] && [ -n "$lan" ]; then export LAN_IP="$lan"; fi
-  if [ -z "${TAILSCALE_IP+x}" ] && [ -n "$ts" ]; then export TAILSCALE_IP="$ts"; fi
+  [ "$found" = 0 ] || return 1
+  printf '%s\n' "$result"
 }
+
+# 展開先直下の .env から frontend の公開先(LAN_IP / TAILSCALE_IP)だけを読み込んで export する
+# (配布版の start.sh / service.sh が使う)。起動時に設定済みの環境変数は .env より優先する。
+# THOTH_SLACK_WEBHOOK_URL などの秘密情報は export しない(backend が .env から直接読む。
+# export すると thoth が起動する管理対象アプリやヘルスチェックの環境にまで渡ってしまう)。
+load_env_file() {
+  local key value
+  for key in LAN_IP TAILSCALE_IP; do
+    [ -z "${!key+x}" ] || continue
+    value="$(dotenv_value "$key")" || continue
+    [ -z "$value" ] || export "$key=$value"
+  done
+}
+
+# ps 上のプロセス名(#82)を出力する。引数: 環境変数名 既定名
+# 環境変数 → .env → 既定名の順。空文字が指定されていれば空(上書きしない)。
+resolve_process_name() {
+  local name=$1 value
+  if [ -n "${!name+x}" ]; then
+    value=${!name}
+  else
+    value="$(dotenv_value "$name")" || value=$2
+  fi
+  value="${value#"${value%%[![:space:]]*}"}"
+  value="${value%"${value##*[![:space:]]}"}"
+  printf '%s\n' "$value"
+}
+
+frontend_process_name() { resolve_process_name FRONTEND_PROCESS_NAME thoth-frontend; }
