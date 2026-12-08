@@ -199,6 +199,7 @@ test("buildAttention: 機密情報の検出は最優先で ERRORS へ（取得�
     file_name: "a.log",
     status: "succeeded",
     sensitive: [{ kind: "token", excerpt: "Bearer ●●●●", count: 2 }],
+    sensitive_acknowledged_at: null,
   } as unknown as Analysis;
   const items = buildAttention(apps, { ...empty, secrets: [secret] });
   const it = items.find((i) => i.kind === "secret");
@@ -206,4 +207,6 @@ test("buildAttention: 機密情報の検出は最優先で ERRORS へ（取得�
   assert.equal(it?.secret?.count, 2);
   assert.equal(attentionHref(it as AttentionItem), "/errors?app=a&service=web");
   assert.equal(buildAttention(apps, { ...empty, secrets: [secret], secretsErr: true }).length, 0);
+  const acked = { ...secret, sensitive_acknowledged_at: "2026-12-02T01:00:00Z" };
+  assert.equal(buildAttention(apps, { ...empty, secrets: [acked] }).length, 0);
 });
