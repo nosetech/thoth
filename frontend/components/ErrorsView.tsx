@@ -479,15 +479,24 @@ export function ErrorsView() {
     const my = aiEpoch.current;
     try {
       let d = await apiFetch<AnalysisList>("/api/ai/analyses", { query: { limit: 200 } });
-      // 上限より古い未確認の検出も、バナーから開いて確認済みにできるようにする
-      if (d.analyses.filter(hasUnackedSecrets).length < d.summary.sensitive) {
-        const u = await apiFetch<AnalysisList>("/api/ai/analyses", {
-          query: { sensitive_unacked_only: true, limit: 500 },
-        });
-        d = { ...d, analyses: mergeAnalyses(d.analyses, u.analyses) };
+      // 上限より古い機密情報ありの分析も、確認済みにする前後を通して開けるようにする
+      let extraFailed = false;
+      if (d.total > d.analyses.length) {
+        try {
+          const s = await apiFetch<AnalysisList>("/api/ai/analyses", {
+            query: { sensitive_only: true, limit: 500 },
+          });
+          d = { ...d, analyses: mergeAnalyses(d.analyses, s.analyses) };
+        } catch {
+          extraFailed = true;
+        }
       }
       if (my !== aiEpoch.current) return;
-      setAi(d);
+      setAi((prev) =>
+        extraFailed && prev
+          ? { ...d, analyses: mergeAnalyses(d.analyses, prev.analyses.filter(hasSecrets)) }
+          : d,
+      );
       setAiErr(false);
       setNow(Date.now());
     } catch {
@@ -596,10 +605,10 @@ export function ErrorsView() {
         });
         aiEpoch.current += 1;
         setAi((d) => d && { ...d, analyses: d.analyses.map((a) => (a.id === done.id ? done : a)) });
-        setSecretAck(null);
+        setSecretAck((s) => (s?.id === job.id ? null : s));
         await loadAi();
       } catch {
-        setSecretAck({ id: job.id, phase: "error" });
+        setSecretAck((s) => (s?.id === job.id ? { id: job.id, phase: "error" } : s));
       }
     },
     [loadAi],

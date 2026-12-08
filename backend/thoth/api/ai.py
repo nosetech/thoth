@@ -231,16 +231,22 @@ def ack_sensitive(analysis_id: int, session: SessionDep, holder: HolderDep) -> A
     a = _get(session, analysis_id)
     if a.status != "succeeded" or not _load(a.sensitive):
         raise HTTPException(status_code=422, detail="analysis has no sensitive findings")
+    # 検知結果が保持期間で消えると id が再利用されうるので、分析に残る検知の内容も一致させる
+    same_event = [
+        AiAnalysis.event_id == a.event_id,
+        AiAnalysis.app_id == a.app_id,
+        AiAnalysis.service_id == a.service_id,
+        AiAnalysis.rule_name == a.rule_name,
+        AiAnalysis.file_name == a.file_name,
+        AiAnalysis.line == a.line,
+    ]
+    event = session.get(ErrorEvent, a.event_id)
+    if event is not None and event.detected_at <= a.created_at:
+        # この検知より前に作られた分析は、同じ id を使っていた別の検知のもの
+        same_event.append(AiAnalysis.created_at >= event.detected_at)
     session.execute(
         update(AiAnalysis)
-        .where(
-            AiAnalysis.event_id == a.event_id,
-            # 検知結果が保持期間で消えると id が再利用されうるので、対象サービスも一致させる
-            AiAnalysis.app_id == a.app_id,
-            AiAnalysis.service_id == a.service_id,
-            AiAnalysis.id <= a.id,
-            *UNACKED_SENSITIVE,
-        )
+        .where(*same_event, AiAnalysis.id <= a.id, *UNACKED_SENSITIVE)
         .values(sensitive_acknowledged_at=datetime.now(UTC))
         .execution_options(synchronize_session=False)
     )

@@ -92,6 +92,9 @@ export const earlierUnacked = (a: Analysis, list: Analysis[]) =>
       x.event_id === a.event_id &&
       x.app_id === a.app_id &&
       x.service_id === a.service_id &&
+      x.rule_name === a.rule_name &&
+      x.file_name === a.file_name &&
+      x.line === a.line &&
       hasUnackedSecrets(x),
   );
 

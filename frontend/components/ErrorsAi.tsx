@@ -148,14 +148,16 @@ function SecretSection({
 }) {
   const ackedAt = job.sensitive_acknowledged_at;
   const doneRef = useRef<HTMLDivElement>(null);
-  const wasAcked = useRef(!!ackedAt);
+  const requested = useRef(false); // この欄の操作を送信したか
   // 読み上げ領域は Sheet の中に置く（Sheet を開いている間、外側は支援技術から隠れる）
   const [live, setLive] = useState("");
   // この欄の操作で確認済みになったときだけ、フォーカスを確認済みの表示へ移す。
   // 確認ダイアログが閉じるときのフォーカス復帰より後に移すため、1 テンポ遅らせる
   useEffect(() => {
-    if (!ackedAt || wasAcked.current) return;
-    wasAcked.current = true;
+    if (ack) requested.current = ack === "busy";
+  }, [ack]);
+  useEffect(() => {
+    if (!ackedAt || !requested.current) return;
     const t = setTimeout(() => {
       setLive("機密情報の検出を確認済みにしました");
       doneRef.current?.focus();

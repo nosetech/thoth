@@ -1,7 +1,7 @@
 """機密情報の検出の「確認済み」（#83）。"""
 
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -54,7 +54,15 @@ def api(engine):
         app.dependency_overrides.clear()
 
 
-def add(engine, event_id=1, status="succeeded", sensitive=FINDING, service_id="svc"):
+def add(
+    engine,
+    event_id=1,
+    status="succeeded",
+    sensitive=FINDING,
+    service_id="svc",
+    line="ERROR boom",
+    created_at=None,
+):
     with Session(engine) as s:
         a = AiAnalysis(
             event_id=event_id,
@@ -63,9 +71,9 @@ def add(engine, event_id=1, status="succeeded", sensitive=FINDING, service_id="s
             rule_name="R",
             severity="error",
             file_name="app.log",
-            line="ERROR boom",
+            line=line,
             status=status,
-            created_at=datetime.now(UTC),
+            created_at=created_at or datetime.now(UTC),
             sensitive=json.dumps(sensitive),
         )
         s.add(a)
@@ -114,9 +122,7 @@ def test_ack_includes_earlier_analyses_of_the_same_event_only(engine, api):
     assert c.get("/api/ai/analyses").json()["summary"]["sensitive"] == 2
 
 
-def test_ack_does_not_depend_on_event_acknowledgement(engine, api):
-    c, h = api
-    now = datetime.now(UTC)
+def add_event(engine) -> int:
     with Session(engine) as s:
         ev = ErrorEvent(
             app_id="x",
@@ -129,11 +135,29 @@ def test_ack_does_not_depend_on_event_acknowledgement(engine, api):
             file_name="app.log",
             offset=0,
             line="ERROR boom",
-            detected_at=now,
+            detected_at=datetime.now(UTC),
         )
         s.add(ev)
         s.commit()
-        event_id = ev.id
+        return ev.id
+
+
+def test_ack_ignores_other_events_that_had_the_same_id(engine, api):
+    c, h = api
+    # 検知の削除後に id が再利用された状況: 同じサービスの過去の分析が同じ event_id を持つ
+    before = add(engine, created_at=datetime.now(UTC) - timedelta(days=1))
+    other_line = add(engine, line="ERROR other")
+    event_id = add_event(engine)
+    assert event_id == 1
+    latest = add(engine)
+    assert c.post(f"/api/ai/analyses/{latest}/ack-sensitive", headers=h).status_code == 200
+    state = acked(c)
+    assert state[latest] and state[before] is None and state[other_line] is None
+
+
+def test_ack_does_not_depend_on_event_acknowledgement(engine, api):
+    c, h = api
+    event_id = add_event(engine)
     a = add(engine, event_id=event_id)
     assert c.post("/api/errors/ack", headers=h, json={"ids": [event_id]}).status_code == 200
     assert acked(c)[a] is None

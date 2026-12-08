@@ -93,6 +93,7 @@ test("earlierUnacked は同じ検知の以前の未確認だけを返す", () =>
     mk({ id: 3 }),
     mk({ id: 4, sensitive: s, event_id: 2 }),
     mk({ id: 6, sensitive: s }),
+    mk({ id: 0, sensitive: s, line: "other" }),
   ];
   assert.deepEqual(
     earlierUnacked(target, list).map((a) => a.id),
