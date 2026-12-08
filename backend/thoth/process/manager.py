@@ -22,6 +22,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import Engine
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from thoth.apps.schema import App, ProcessService, Service
@@ -341,7 +342,6 @@ class ProcessManager:
             if info is None:
                 return ServiceStatus(False)
             rec = self._get_record(key)
-            rec = self._get_record(key)
             if rec is not None and rec.pid == info.pid:
                 if rec.proc_started != info.started:  # PID が再利用された別プロセス
                     return ServiceStatus(False)
@@ -601,21 +601,17 @@ class ProcessManager:
 
     def set_desired(self, key: tuple[str, str], desired: bool) -> None:
         """手動の起動・停止の結果を記録する。自動再起動の試行状態はリセットする。"""
-        with Session(self._engine) as s:
-            s.merge(
-                ServiceSupervision(
-                    app_id=key[0],
-                    service_id=key[1],
-                    desired=desired,
-                    attempts=0,
-                    gave_up=False,
-                    last_attempt_at=None,
-                    next_attempt_at=None,
-                    last_message=None,
-                    updated_at=datetime.now(UTC),
-                )
-            )
-            s.commit()
+        self._upsert(
+            ServiceSupervision,
+            key,
+            desired=desired,
+            attempts=0,
+            gave_up=False,
+            last_attempt_at=None,
+            next_attempt_at=None,
+            last_message=None,
+            updated_at=datetime.now(UTC),
+        )
 
     def _mode(self, app_id: str) -> str:
         with Session(self._engine) as s:
@@ -628,16 +624,29 @@ class ProcessManager:
             return None if row is None else _Record(row.pid, row.proc_started)
 
     def _save_record(self, key: tuple[str, str], info: ProcInfo) -> None:
+        self._upsert(
+            ServiceProcess,
+            key,
+            pid=info.pid,
+            proc_started=info.started,
+            recorded_at=datetime.now(UTC),
+        )
+
+    def _upsert(
+        self,
+        model: type[ServiceProcess] | type[ServiceSupervision],
+        key: tuple[str, str],
+        **values,
+    ) -> None:
+        """(app_id, service_id) の行を 1 文で追加または更新する。
+
+        監視スレッドと API は同じサービスを同時に調べて保存するため、``Session.merge``
+        （SELECT してから INSERT）では一意制約違反になる（#88）。
+        """
+        stmt = insert(model).values(app_id=key[0], service_id=key[1], **values)
+        stmt = stmt.on_conflict_do_update(index_elements=["app_id", "service_id"], set_=values)
         with Session(self._engine) as s:
-            s.merge(
-                ServiceProcess(
-                    app_id=key[0],
-                    service_id=key[1],
-                    pid=info.pid,
-                    proc_started=info.started,
-                    recorded_at=datetime.now(UTC),
-                )
-            )
+            s.execute(stmt)
             s.commit()
 
     def _clear_record(self, key: tuple[str, str]) -> None:

@@ -240,7 +240,7 @@ apps:
 対象は thoth と別セッションで動くため、thoth が停止・再起動しても落ちない。再起動後は DB の記録と PID ファイルから状態を引き継ぐ。
 
 ## 記録
-- `service_process`: PID と起動時刻（PID 再利用の照合用。コマンドラインは保存しない）。
+- `service_process`: PID と起動時刻（PID 再利用の照合用。コマンドラインは保存しない）。状態の取得（監視スレッド・API）が同時に保存するため、`service_process` / `service_supervision` への追加は `INSERT ... ON CONFLICT` の 1 文で行う（#88。`Session.merge` や「取得して無ければ追加」にしない）。
 - `service_operation`: 操作履歴（`action`、`status` = `succeeded` / `failed` / `rejected`、メッセージ、開始・終了時刻（UTC））。メッセージにコマンド引数・環境変数の値は含めない。
 
 # 一括操作（#7）

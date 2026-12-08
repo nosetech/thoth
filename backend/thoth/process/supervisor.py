@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from sqlalchemy import Engine
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from thoth.apps.registry import RegistryHolder
@@ -86,14 +87,30 @@ def _load(engine: Engine, key: tuple[str, str]) -> SupState | None:
         return SupState(r.desired, r.attempts, r.gave_up, r.last_attempt_at, r.next_attempt_at)
 
 
+def _adopt(engine: Engine, key: tuple[str, str]) -> None:
+    """記録が無いサービスを「稼働させたい」にする。
+
+    判定後に手動の起動・停止で記録ができた場合は、そちらを残す（上書きも一意制約違反もしない）。
+    """
+    stmt = insert(ServiceSupervision).values(
+        app_id=key[0],
+        service_id=key[1],
+        desired=True,
+        attempts=0,
+        gave_up=False,
+        updated_at=datetime.now(UTC),
+    )
+    with Session(engine) as s:
+        s.execute(stmt.on_conflict_do_nothing(index_elements=["app_id", "service_id"]))
+        s.commit()
+
+
 def _save(engine: Engine, key: tuple[str, str], **values) -> None:
+    """既存の記録を部分更新する（記録の追加は ``_adopt`` と手動操作が行う）。"""
     with Session(engine) as s:
         r = s.get(ServiceSupervision, key)
         if r is None:
-            r = ServiceSupervision(
-                app_id=key[0], service_id=key[1], desired=False, attempts=0, gave_up=False
-            )
-            s.add(r)
+            return
         for k, v in values.items():
             setattr(r, k, v)
         r.updated_at = datetime.now(UTC)
@@ -174,7 +191,7 @@ class Supervisor:
             busy=status.busy is not None,
         )
         if d == "adopt":
-            _save(self._engine, key, desired=True)
+            _adopt(self._engine, key)
         elif d == "reset":
             _save(self._engine, key, attempts=0, last_attempt_at=None, next_attempt_at=None)
         elif d == "give_up":
