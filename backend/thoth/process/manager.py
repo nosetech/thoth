@@ -39,6 +39,8 @@ _PID_FILE_START_WAIT = 10.0  # 起動コマンド正常終了後に PID ファ�
 # PID ファイルの更新時刻より後に始まったプロセスは別物とみなす。起動スクリプトは対象を起動した
 # 直後に PID ファイルを書くため、その遅れ（ps の lstart は秒精度）を吸収する猶予
 _PID_REUSE_TOLERANCE = 2.0
+# 停止の要求が、実行中の自動再起動の完了を待つ上限秒数（起動・停止の待ち時間より十分長くする）
+_AUTO_RESTART_WAIT = 300.0
 
 
 class ProcessError(Exception):
@@ -186,7 +188,7 @@ class ProcessManager:
             self.set_desired((app.id, proc.id), False)
             return self._do_stop(app, proc)
 
-        return self._operate(app, proc, "stop", run)
+        return self._operate(app, proc, "stop", run, stop_request=True)
 
     def restart(self, app: App, svc: Service) -> str | None:
         proc = self._require_process(svc)
@@ -256,7 +258,12 @@ class ProcessManager:
             if not isinstance(svc, ProcessService):
                 results.append(self._unsupported(svc, "stop"))
             elif not self.status(app, svc).running:
-                results.append(ServiceResult(svc.id, "stop", "skipped", "起動していません"))
+                # 異常終了中のサービスも、停止の意思は記録する（自動再起動で起動し直さない）
+                self._record_stop_intent(app, svc)
+                if self.status(app, svc).running:  # 待っている間に自動再起動が起動した
+                    results.append(self._try(svc, "stop", lambda svc=svc: self.stop(app, svc)))
+                else:
+                    results.append(ServiceResult(svc.id, "stop", "skipped", "起動していません"))
             else:
                 results.append(self._try(svc, "stop", lambda svc=svc: self.stop(app, svc)))
         return results
@@ -310,6 +317,37 @@ class ProcessManager:
         with self._guard:
             return self._locks.setdefault(key, threading.RLock())
 
+    def _acquire(
+        self, key: tuple[str, str], *, stop_request: bool = False
+    ) -> threading.RLock | None:
+        """サービスのロックを待たずに取る。取れなければ None。
+
+        停止の要求は、実行中の操作が自動再起動（または開始直後）なら、先に停止の意思を記録して
+        から完了を待つ。自動再起動の完了後に稼働したままにしない。手動の操作が実行中なら待たない。
+        """
+        lock = self._lock(key)
+        if lock.acquire(blocking=False):
+            return lock
+        if stop_request:
+            with self._guard:
+                busy = self._busy.get(key)
+            if busy in (None, "auto_restart"):
+                self.set_desired(key, False)
+                if lock.acquire(timeout=_AUTO_RESTART_WAIT):
+                    return lock
+        return None
+
+    def _record_stop_intent(self, app: App, svc: ProcessService) -> None:
+        """停止中のサービスへの停止の要求を、停止の意思として記録する（履歴は残さない）。"""
+        key = (app.id, svc.id)
+        lock = self._acquire(key, stop_request=True)
+        if lock is None:  # 手動の操作の実行中。その結果が意思になる
+            return
+        try:
+            self.set_desired(key, False)
+        finally:
+            lock.release()
+
     @contextmanager
     def if_idle(self, key: tuple[str, str]) -> Iterator[bool]:
         """操作が実行中でなければ、ブロックの間は操作を始めさせない。実行中なら False。"""
@@ -329,11 +367,13 @@ class ProcessManager:
         fn: Callable[[], str | None],
         *,
         precheck: Callable[[], None] | None = None,
+        stop_request: bool = False,
     ) -> str | None:
         key = (app.id, svc.id)
-        # 二重起動を防ぐため、同一サービスの操作は直列化する（待たずに拒否する）
-        lock = self._lock(key)
-        if not lock.acquire(blocking=False):
+        # 二重起動を防ぐため、同一サービスの操作は直列化する（待たずに拒否する。
+        # 停止の要求だけは、実行中の自動再起動の完了を待つ）
+        lock = self._acquire(key, stop_request=stop_request)
+        if lock is None:
             with self._guard:
                 busy = self._busy.get(key, "操作")
             raise ProcessError("conflict", f"別の操作（{busy}）を実行中です")

@@ -218,3 +218,58 @@ def test_reset_only_when_no_manual_operation(tmp_path, mgr, engine, monkeypatch,
         assert (r.updated_at, r.last_message) == (versions[0], None)
     else:
         assert r.last_message == "前回の試行"
+
+
+def test_app_stop_of_crashed_service_is_not_restarted(tmp_path, mgr, engine):  # noqa: F811
+    app, svc = crashed(tmp_path, mgr)
+
+    results = mgr.stop_app(app)
+
+    assert [(r.action, r.result) for r in results] == [("stop", "skipped")]
+    assert row(engine).desired is False
+    assert Supervisor(engine, None, mgr).step(app, svc) == "none"
+    assert mgr.status(app, svc).running is False
+
+
+def test_manual_stop_waits_for_running_auto_restart(tmp_path, mgr, engine, monkeypatch):  # noqa: F811
+    app, svc = crashed(tmp_path, mgr)
+    entered, release = threading.Event(), threading.Event()
+    do_start = mgr._do_start
+
+    def slow_start(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=10)
+        return do_start(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_do_start", slow_start)
+    sup = Supervisor(engine, None, mgr)
+    auto = threading.Thread(target=sup.step, args=(app, svc))
+    auto.start()
+    assert entered.wait(timeout=5)
+    errors = []
+
+    def stop():
+        try:
+            mgr.stop(app, svc)
+        except Exception as e:
+            errors.append(e)
+
+    manual = threading.Thread(target=stop)
+    manual.start()
+    try:
+        # 停止の意思は、自動再起動の完了を待つ間に記録される
+        for _ in range(100):
+            if row(engine).desired is False:
+                break
+            threading.Event().wait(0.05)
+        assert row(engine).desired is False
+        assert manual.is_alive()  # 拒否されず、待っている
+    finally:
+        release.set()
+        auto.join(timeout=15)
+        manual.join(timeout=15)
+
+    assert not errors
+    assert mgr.status(app, svc).running is False  # 自動再起動の完了後に停止した
+    r = row(engine)
+    assert (r.desired, r.attempts, r.last_message) == (False, 0, None)
