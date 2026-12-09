@@ -5,6 +5,8 @@
   いない）が、プロセスの終了、またはヘルスチェックの「異常」で落ちているとき。手動で停止したものは対象外。
 - 試行の間隔は指数バックオフ。連続の試行が上限に達しても直らなければ再起動を止める（``gave_up``）。
   手動の起動・停止で状態はリセットされる。
+- 判定中に手動の操作があれば、そちらを優先する。記録の版（``updated_at``）が変わっていたら、
+  再起動も判定結果の保存もしない。版が変わるのは、停止の要求と、成功した起動・再起動。
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
-from sqlalchemy import Engine
+from sqlalchemy import Engine, update
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -38,6 +40,7 @@ class SupState:
     gave_up: bool
     last_attempt_at: datetime | None
     next_attempt_at: datetime | None
+    updated_at: datetime  # 記録の版。手動の操作（``set_desired``）で必ず変わる
 
 
 def backoff(cfg: AutoRestart, attempts: int) -> float:
@@ -84,7 +87,9 @@ def _load(engine: Engine, key: tuple[str, str]) -> SupState | None:
         r = s.get(ServiceSupervision, key)
         if r is None:
             return None
-        return SupState(r.desired, r.attempts, r.gave_up, r.last_attempt_at, r.next_attempt_at)
+        return SupState(
+            r.desired, r.attempts, r.gave_up, r.last_attempt_at, r.next_attempt_at, r.updated_at
+        )
 
 
 def _adopt(engine: Engine, key: tuple[str, str]) -> None:
@@ -105,16 +110,25 @@ def _adopt(engine: Engine, key: tuple[str, str]) -> None:
         s.commit()
 
 
-def _save(engine: Engine, key: tuple[str, str], **values) -> None:
-    """既存の記録を部分更新する（記録の追加は ``_adopt`` と手動操作が行う）。"""
+def _save(engine: Engine, key: tuple[str, str], version: datetime, **values) -> bool:
+    """記録の版が ``version`` のままの場合だけ部分更新し、更新できたかを返す。
+
+    判定後に手動の操作があった記録は、古い判定結果で上書きしない（照合と更新は 1 文で行う）。
+    記録の追加は ``_adopt`` と手動操作が行う。
+    """
+    stmt = (
+        update(ServiceSupervision)
+        .where(
+            ServiceSupervision.app_id == key[0],
+            ServiceSupervision.service_id == key[1],
+            ServiceSupervision.updated_at == version,
+        )
+        .values(**values, updated_at=datetime.now(UTC))
+    )
     with Session(engine) as s:
-        r = s.get(ServiceSupervision, key)
-        if r is None:
-            return
-        for k, v in values.items():
-            setattr(r, k, v)
-        r.updated_at = datetime.now(UTC)
+        updated = s.execute(stmt).rowcount == 1
         s.commit()
+    return updated
 
 
 class Supervisor:
@@ -177,8 +191,10 @@ class Supervisor:
             return "none"
         key = (app.id, svc.id)
         now = now or datetime.now(UTC)
-        status = self._mgr.status(app, svc)
+        # 記録は稼働状態より先に読む（逆順だと、間に手動の起動が完了したとき、
+        # 古い「停止中」と新しい版の組み合わせになり、版の照合をすり抜ける）
         state = _load(self._engine, key)
+        status = self._mgr.status(app, svc)
         unhealthy = False
         if status.running and cfg.on_unhealthy:
             unhealthy = service_health(self._engine, self._mgr, app, svc, now).state == "unhealthy"
@@ -193,15 +209,35 @@ class Supervisor:
         if d == "adopt":
             _adopt(self._engine, key)
         elif d == "reset":
-            _save(self._engine, key, attempts=0, last_attempt_at=None, next_attempt_at=None)
+            assert state is not None
+            _save(
+                self._engine,
+                key,
+                state.updated_at,
+                attempts=0,
+                last_attempt_at=None,
+                next_attempt_at=None,
+            )
         elif d == "give_up":
+            assert state is not None
             msg = (
                 f"再起動を {cfg.max_retries} 回試みても復旧しないため、自動再起動を停止しました"
                 "（原因を確認し、手動で起動してください）"
             )
-            _save(self._engine, key, gave_up=True, next_attempt_at=None, last_message=msg)
-            self._mgr.record_event(key, "auto_restart", "failed", msg, now)
-            logger.warning("自動再起動を停止: %s/%s（上限 %d 回）", app.id, svc.id, cfg.max_retries)
+            # 手動の起動は成功するまで版が変わらないため、実行中なら上限到達にしない
+            with self._mgr.if_idle(key) as idle:
+                if idle and _save(
+                    self._engine,
+                    key,
+                    state.updated_at,
+                    gave_up=True,
+                    next_attempt_at=None,
+                    last_message=msg,
+                ):
+                    self._mgr.record_event(key, "auto_restart", "failed", msg, now)
+                    logger.warning(
+                        "自動再起動を停止: %s/%s（上限 %d 回）", app.id, svc.id, cfg.max_retries
+                    )
         elif d == "restart":
             assert state is not None
             self._restart(app, svc, cfg, key, state, now, unhealthy)
@@ -220,16 +256,18 @@ class Supervisor:
         n = state.attempts + 1
         why = "ヘルスチェックが異常" if unhealthy else "プロセスが停止"
         try:
-            self._mgr.auto_restart(app, svc)
+            self._mgr.auto_restart(app, svc, state.updated_at)
             msg = f"{why}したため自動再起動しました（{n}/{cfg.max_retries} 回目）"
         except ProcessError as e:
-            if e.kind == "conflict":  # 別の操作が先に始まった。試行にはカウントしない
+            # 別の操作が実行中、または判定後に手動操作があった。試行にはカウントしない
+            if e.kind in ("conflict", "stale"):
                 return
             msg = f"{why}したため自動再起動を試みましたが失敗: {e}（{n}/{cfg.max_retries} 回目）"
         finished = datetime.now(UTC)
         _save(
             self._engine,
             key,
+            state.updated_at,
             attempts=n,
             last_attempt_at=finished,
             next_attempt_at=finished + timedelta(seconds=backoff(cfg, n)),

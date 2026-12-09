@@ -21,7 +21,14 @@ CFG = AutoRestart(
 
 
 def st(**kw):
-    base = dict(desired=True, attempts=0, gave_up=False, last_attempt_at=None, next_attempt_at=None)
+    base = dict(
+        desired=True,
+        attempts=0,
+        gave_up=False,
+        last_attempt_at=None,
+        next_attempt_at=None,
+        updated_at=NOW,
+    )
     return SupState(**{**base, **kw})
 
 
