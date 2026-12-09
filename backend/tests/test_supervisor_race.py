@@ -1,6 +1,7 @@
 """監視の判定と手動操作が競合しても、手動操作が優先されること（#90）。"""
 
 import logging
+import threading
 from datetime import UTC, datetime
 
 import pytest
@@ -157,6 +158,37 @@ def test_manual_start_prevents_stale_give_up(
     assert (r.gave_up, r.attempts, r.last_message) == (False, 0, None)
     assert ("auto_restart", "failed") not in ops(engine)
     assert "自動再起動を停止" not in caplog.text
+
+
+def test_no_give_up_while_manual_start_is_running(tmp_path, mgr, engine, monkeypatch):  # noqa: F811
+    app, svc = crashed(tmp_path, mgr)
+    with Session(engine) as s:
+        s.get(ServiceSupervision, KEY).attempts = svc.auto_restart.max_retries
+        s.commit()
+    entered, release = threading.Event(), threading.Event()
+    do_start = mgr._do_start
+
+    def slow_start(*args, **kwargs):
+        entered.set()
+        assert release.wait(timeout=5)
+        return do_start(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_do_start", slow_start)
+    thread = threading.Thread(target=mgr.start, args=(app, svc))
+
+    def begin_start():
+        thread.start()
+        assert entered.wait(timeout=5)
+
+    inject(monkeypatch, mgr, "decide", begin_start)
+    try:
+        assert Supervisor(engine, None, mgr).step(app, svc) == "give_up"
+        assert row(engine).gave_up is False
+        assert ("auto_restart", "failed") not in ops(engine)
+    finally:
+        release.set()
+        thread.join(timeout=15)
+    assert mgr.status(app, svc).running
 
 
 @pytest.mark.parametrize("manual", [False, True])

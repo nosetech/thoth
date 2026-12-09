@@ -16,7 +16,8 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -309,6 +310,17 @@ class ProcessManager:
         with self._guard:
             return self._locks.setdefault(key, threading.RLock())
 
+    @contextmanager
+    def if_idle(self, key: tuple[str, str]) -> Iterator[bool]:
+        """操作が実行中でなければ、ブロックの間は操作を始めさせない。実行中なら False。"""
+        lock = self._lock(key)
+        acquired = lock.acquire(blocking=False)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                lock.release()
+
     def _operate(
         self,
         app: App,
@@ -326,11 +338,11 @@ class ProcessManager:
                 busy = self._busy.get(key, "操作")
             raise ProcessError("conflict", f"別の操作（{busy}）を実行中です")
         try:
-            if precheck is not None:
-                precheck()  # 実行前の中止は履歴に残さない
             started = datetime.now(UTC)
             with self._guard:
                 self._busy[key] = action
+            if precheck is not None:
+                precheck()  # 実行前の中止は履歴に残さない
             try:
                 msg = fn()
             except ProcessError as e:

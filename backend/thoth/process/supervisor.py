@@ -6,7 +6,7 @@
 - 試行の間隔は指数バックオフ。連続の試行が上限に達しても直らなければ再起動を止める（``gave_up``）。
   手動の起動・停止で状態はリセットされる。
 - 判定中に手動の操作があれば、そちらを優先する。記録の版（``updated_at``）が変わっていたら、
-  再起動も判定結果の保存もしない。
+  再起動も判定結果の保存もしない。版が変わるのは、停止の要求と、成功した起動・再起動。
 """
 
 from __future__ import annotations
@@ -224,18 +224,20 @@ class Supervisor:
                 f"再起動を {cfg.max_retries} 回試みても復旧しないため、自動再起動を停止しました"
                 "（原因を確認し、手動で起動してください）"
             )
-            if _save(
-                self._engine,
-                key,
-                state.updated_at,
-                gave_up=True,
-                next_attempt_at=None,
-                last_message=msg,
-            ):
-                self._mgr.record_event(key, "auto_restart", "failed", msg, now)
-                logger.warning(
-                    "自動再起動を停止: %s/%s（上限 %d 回）", app.id, svc.id, cfg.max_retries
-                )
+            # 手動の起動は成功するまで版が変わらないため、実行中なら上限到達にしない
+            with self._mgr.if_idle(key) as idle:
+                if idle and _save(
+                    self._engine,
+                    key,
+                    state.updated_at,
+                    gave_up=True,
+                    next_attempt_at=None,
+                    last_message=msg,
+                ):
+                    self._mgr.record_event(key, "auto_restart", "failed", msg, now)
+                    logger.warning(
+                        "自動再起動を停止: %s/%s（上限 %d 回）", app.id, svc.id, cfg.max_retries
+                    )
         elif d == "restart":
             assert state is not None
             self._restart(app, svc, cfg, key, state, now, unhealthy)
