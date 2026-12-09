@@ -41,7 +41,9 @@ _PID_REUSE_TOLERANCE = 2.0
 
 
 class ProcessError(Exception):
-    """kind: conflict（状態の競合）/ failed（実行失敗）/ unsupported / config（設定不備）。"""
+    """kind: conflict（状態の競合）/ failed（実行失敗）/ unsupported / config（設定不備）/
+    stale（自動再起動の判定が古い。API からの操作では発生しない）。
+    """
 
     def __init__(self, kind: str, message: str):
         self.kind = kind
@@ -195,12 +197,25 @@ class ProcessManager:
 
         return self._operate(app, proc, "restart", run)
 
-    def auto_restart(self, app: App, svc: ProcessService) -> str | None:
+    def auto_restart(self, app: App, svc: ProcessService, version: datetime) -> str | None:
         """自動再起動（#13）。停止していれば起動、生きたままなら停止してから起動する。
 
         手動の操作と違い、試行回数などの状態はリセットしない。履歴の action は ``auto_restart``。
+        ``version`` は判定に使った記録の ``updated_at``。サービスのロックを取った時点で記録が
+        変わっていれば（判定後に手動の操作があった）、何もせず履歴も残さずに ``stale`` を送出する。
         """
-        return self._operate(app, svc, "auto_restart", lambda: self._restart_body(app, svc))
+
+        def check() -> None:
+            with Session(self._engine) as s:
+                row = s.get(ServiceSupervision, (app.id, svc.id))
+                if row is None or row.updated_at != version:
+                    raise ProcessError(
+                        "stale", "判定後に操作があったため、自動再起動を中止しました"
+                    )
+
+        return self._operate(
+            app, svc, "auto_restart", lambda: self._restart_body(app, svc), precheck=check
+        )
 
     def _restart_body(self, app: App, proc: ProcessService) -> str | None:
         notes: list[str] = []
@@ -295,7 +310,13 @@ class ProcessManager:
             return self._locks.setdefault(key, threading.RLock())
 
     def _operate(
-        self, app: App, svc: ProcessService, action: str, fn: Callable[[], str | None]
+        self,
+        app: App,
+        svc: ProcessService,
+        action: str,
+        fn: Callable[[], str | None],
+        *,
+        precheck: Callable[[], None] | None = None,
     ) -> str | None:
         key = (app.id, svc.id)
         # 二重起動を防ぐため、同一サービスの操作は直列化する（待たずに拒否する）
@@ -304,10 +325,12 @@ class ProcessManager:
             with self._guard:
                 busy = self._busy.get(key, "操作")
             raise ProcessError("conflict", f"別の操作（{busy}）を実行中です")
-        started = datetime.now(UTC)
-        with self._guard:
-            self._busy[key] = action
         try:
+            if precheck is not None:
+                precheck()  # 実行前の中止は履歴に残さない
+            started = datetime.now(UTC)
+            with self._guard:
+                self._busy[key] = action
             try:
                 msg = fn()
             except ProcessError as e:
