@@ -38,7 +38,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `description` | str | | 説明 |
 | `workdir` | path | ○ | アプリのルート。サービスの既定作業ディレクトリ（絶対パス、`~` 展開可） |
 | `env` | map[str,str] | | アプリ共通の環境変数 |
-| `modes` | map | | 起動モード定義（後述）。省略時は `local` のみ |
+| `modes` | map | | 起動モード定義（後述）。省略時は `config.yaml` の `modes`（既定は `local` のみ） |
 | `services` | list[Service] | ○ | 1 件以上。`id` はアプリ内で一意 |
 
 ### Service（共通）
@@ -109,11 +109,12 @@ modes:
   vpn:  { env: { TAILSCALE_IP: "${TAILSCALE_IP}" } }
 ```
 - 排他ルール（既存アプリを踏襲）: **`LAN_IP` と `TAILSCALE_IP` は同時に設定しない**。判定は**選択中のモードが参照する変数**に対して行う。モード選択後に Service へ渡す環境変数（App/Service の `env` とモードの `env` をマージした結果）に `LAN_IP` と `TAILSCALE_IP` の両方が含まれる場合は、起動を拒否しエラーとする。`local` 選択時は両変数を Service に渡さない（thoth の環境に両方設定されていても拒否しない）。
-- `${VAR}` の展開元は、thoth プロセスの環境変数のうち**許可リスト `LAN_IP` / `TAILSCALE_IP` のみ**と、当該 App/Service の `env` で定義したキーとする（それ以外の thoth の環境変数は参照不可、未定義はエラー）。`LAN_IP` / `TAILSCALE_IP` の値は thoth 起動時の環境変数から取得し、YAML に IP を直書きしない。未解決のモードは選択不可（UI で無効表示）。
+- `${VAR}` の展開元は、thoth プロセスの環境変数のうち**許可リスト `LAN_IP` / `TAILSCALE_IP` のみ**と、`config.yaml` の `constants`（#92）、当該 App/Service の `env` で定義したキーとする（優先順位は「App/Service/モードの `env` ＞ `constants` ＞ thoth の環境変数」）（それ以外の thoth の環境変数は参照不可、未定義はエラー）。`LAN_IP` / `TAILSCALE_IP` の値は thoth 起動時の環境変数から取得し、YAML に IP を直書きしない。未解決のモードは選択不可（UI で無効表示）。
 - thoth 自身の backend は常に `127.0.0.1` 固定（#1）。モードは監視対象アプリにのみ作用する。
 - 現在のモードは状態として DB に保存する（登録定義ではない）。
 
 ### モードの選択と IP の渡し方（#6）
+- **全体共通の定数と既定の modes（#92）**: `config.yaml` の `constants`（名前 `[A-Za-z_][A-Za-z0-9_]*` → 文字列。IP 以外の任意の文字列も可、秘密情報 `THOTH_SLACK_WEBHOOK_URL` は不可）を `${NAME}` の展開元に加える。`LAN_IP` / `TAILSCALE_IP` は `constants` に書くか環境変数で渡し、両方あれば `constants` を優先する（IP 検証・排他は従来どおり、`LAN_IP` / `TAILSCALE_IP` にだけ適用）。子プロセスへは選択中モードが参照した変数だけを渡す。`config.yaml` の `modes`（`local` / `lan` / `vpn` の `env`。省略時は `local` のみ）は、アプリが `modes` を省略したときの既定で、アプリ側で書いた `modes` は個別に上書きする。CSRF の許可オリジン（`api/csrf.py`）とモードの `available` 判定は同じ解決処理（`process/env.py` の `public_ips` / `build_env`）を使う。設定の変更は thoth の再起動で反映する（`apps.yaml` の reload では変わらない）。
 - **IP の渡し方**: thoth を起動するシェルで `LAN_IP` / `TAILSCALE_IP` を環境変数として渡す。取得方法は例えば `LAN_IP=$(ipconfig getifaddr en0)` / `TAILSCALE_IP=$(tailscale ip -4)`。thoth 自身は IP を探索しない（外部コマンドを実行しない）。値は IP アドレス形式でなければ起動を拒否する（`0.0.0.0` / `::` / ループバック / マルチキャストも拒否）。
 - **モードの切替**: `GET /api/apps/{id}/mode`（現在のモードと、各モードの `available` / `reason`）、`PUT /api/apps/{id}/mode`（ボディ `{"mode": "local|lan|vpn"}`、CSRF 対策必須）。未定義のモード・IP 未設定／不正・`LAN_IP` と `TAILSCALE_IP` の同時指定は 422。起動中のサービスがあれば 409（停止してから切り替える）。変更は次回起動から反映され、DB の `app_state` に保存する。既定は `local`。
 - 待ち受けアドレスは、モードが `${LAN_IP}` 等として渡す env・argv をアプリ側が使って決める（thoth は値を渡すのみ）。
@@ -174,7 +175,7 @@ apps:
 ## セキュリティ方針
 - **起動コマンドは設定ファイルでの登録のみ**。API は `app_id` / `service_id` と操作種別（start/stop/restart）しか受け取らず、コマンド文字列・環境変数・作業ディレクトリを入力として受け付けない。
 - コマンドは argv 配列で `shell=False` 実行。`${VAR}` 展開は許可リスト（`LAN_IP` / `TAILSCALE_IP` と、定義済み `env` のキー）のみで、展開結果をシェルに渡さない。
-- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および thoth の環境変数 `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
+- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および `config.yaml` の `constants` か thoth の環境変数の `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
 - 設定ファイル自体が実行権限を持つため、`config/` は所有者のみ書込可（`0600`/`0700` を推奨、起動時に group/other 書込可なら警告）。
 - ログ・API 応答では環境変数の値を既定でマスクする（キー名のみ表示）。ヘルスチェック URL のホストはループバックと thoth 自身の許可リスト変数に限定し、SSRF を防ぐ。
 - **認証（#25 との関係）**: 現段階の thoth は `127.0.0.1` 固定でローカル利用のみのため認証は設けない。ただし start/stop/reload など変更系 API は、認証導入時に保護対象として一括で扱えるよう、`/api/apps/{id}/services/{id}/(start|stop|restart)`、`/api/apps/{id}/(start|stop|restart)` と `/api/config/reload` に集約する。認証方式は #25 で決定する。LAN/VPN からの操作は、frontend を `LAN_IP` / `TAILSCALE_IP` で公開した場合にその Origin を CSRF で許可することで可能にしている（認証は無いため、信頼できるネットワークでのみ公開すること。backend は常に `127.0.0.1`）。

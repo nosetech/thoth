@@ -16,7 +16,7 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -129,7 +129,15 @@ def _wait_until(pred: Callable[[], bool], timeout: float, interval: float = 0.2)
 
 
 class ProcessManager:
-    def __init__(self, engine: Engine, log_dir: Path, *, settle: float = 1.0):
+    def __init__(
+        self,
+        engine: Engine,
+        log_dir: Path,
+        *,
+        settle: float = 1.0,
+        constants: Mapping[str, str] | None = None,
+    ):
+        self._constants = dict(constants or {})  # config.yaml の constants（#92）
         self._engine = engine
         self._log_dir = log_dir
         self._settle = settle  # pid_file 無しの起動で「起動直後に終了していないか」を見る秒数
@@ -533,7 +541,7 @@ class ProcessManager:
 
     def _env(self, app: App, svc: ProcessService) -> tuple[dict[str, str], dict[str, str]]:
         try:
-            return build_env(app, svc, self._mode(app.id))
+            return build_env(app, svc, self._mode(app.id), constants=self._constants)
         except ProcessConfigError as e:
             raise ProcessError("config", str(e)) from None
 

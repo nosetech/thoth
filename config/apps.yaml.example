@@ -5,10 +5,10 @@ apps:
     name: Sample App
     workdir: ~/repo/sample-app
     repository: owner/sample-app   # GitHub の owner/name（AI 分析から改善 issue を作る宛先。省略可）
-    modes:
-      local: {}
-      lan: { env: { LAN_IP: "${LAN_IP}" } }
-      vpn: { env: { TAILSCALE_IP: "${TAILSCALE_IP}" } }
+    # modes を省略すると config.yaml の modes（既定: local のみ）を使う。個別に上書きする場合:
+    # modes:
+    #   local: {}
+    #   lan: { env: { LAN_IP: "${LAN_IP}" } }
     # エラー検知（省略時は ERROR レベルの行を検知、[] で検知しない）
     error_rules:
       - { id: exception, name: 例外, levels: [error], exclude: "HealthCheck" }

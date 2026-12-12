@@ -31,12 +31,38 @@ def _expand(value: str, lookup: Mapping[str, str], what: str) -> str:
     return _VAR_RE.sub(repl, value)
 
 
+def public_ips(
+    constants: Mapping[str, str] | None = None, thoth_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """LAN_IP / TAILSCALE_IP のうち有効な IP を返す（constants を環境変数より優先）。
+
+    0.0.0.0 / ループバック / マルチキャストは起動時検証と同様に除外する。
+    """
+    src = os.environ if thoth_env is None else thoth_env
+    out: dict[str, str] = {}
+    for name in ALLOWED_THOTH_VARS:
+        raw = ((constants or {}).get(name) or src.get(name, "")).strip()
+        try:
+            ip = ipaddress.ip_address(raw)
+        except ValueError:
+            continue
+        if ip.is_unspecified or ip.is_multicast or ip.is_loopback:
+            continue
+        out[name] = raw
+    return out
+
+
 def build_env(
-    app: App, svc: ProcessService, mode: str, thoth_env: Mapping[str, str] | None = None
+    app: App,
+    svc: ProcessService,
+    mode: str,
+    thoth_env: Mapping[str, str] | None = None,
+    constants: Mapping[str, str] | None = None,
 ) -> tuple[dict[str, str], dict[str, str]]:
     """(子プロセスの環境変数, 定義済み env) を返す。
 
     thoth の LAN_IP / TAILSCALE_IP は選択中モードが参照した場合のみ子に渡す。
+    ``${NAME}`` の展開元の優先順位は「App/Service/モードの env ＞ constants ＞ thoth の環境変数」。
     thoth の秘密情報（Slack の Webhook URL）とプロセス名の設定は子に渡さない。
     定義済み env は argv の ``${VAR}`` 展開元になる。
     """
@@ -44,8 +70,9 @@ def build_env(
     if mode not in app.modes:
         raise ProcessConfigError(f"モード '{mode}' はアプリ '{app.id}' に定義されていません")
     raw = {**app.env, **svc.env, **app.modes[mode].env}
-    # 展開元: thoth の許可リスト変数 + ``${`` を含まない（リテラルの）定義済み env
+    # 展開元: thoth の許可リスト変数 < 設定の constants < ``${`` を含まない定義済み env
     lookup = {k: src[k] for k in ALLOWED_THOTH_VARS if k in src}
+    lookup.update(constants or {})
     lookup.update({k: v for k, v in raw.items() if "${" not in v})
     merged = {k: _expand(v, lookup, f"env.{k}") for k, v in raw.items()}
     if "LAN_IP" in merged and "TAILSCALE_IP" in merged:
