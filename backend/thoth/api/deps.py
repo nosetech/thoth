@@ -10,6 +10,7 @@ from thoth.ai.analyzer import AiAnalyzer
 from thoth.ai.issue import GhIssueCreator, IssueCreator
 from thoth.ai.provider import ClaudeCodeProvider
 from thoth.apps.registry import RegistryHolder
+from thoth.apps.schema import Mode
 from thoth.caffeinate.manager import CaffeinateManager
 from thoth.config import DEFAULT_APPS_PATH, Config, load_config
 from thoth.db.session import create_db_engine
@@ -38,13 +39,14 @@ def get_registry_holder() -> RegistryHolder:
         cfg.resolve_path(cfg.apps.path or DEFAULT_APPS_PATH),
         required=explicit,
         builtin=build_builtin_app(cfg),
+        default_modes={k: Mode(env=e) for k, e in cfg.modes.items()},
     )
 
 
 @lru_cache
 def get_process_manager() -> ProcessManager:
     cfg = get_config()
-    return ProcessManager(get_engine(), cfg.resolve_path(cfg.log.dir))
+    return ProcessManager(get_engine(), cfg.resolve_path(cfg.log.dir), constants=cfg.constants)
 
 
 @lru_cache

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any
@@ -121,6 +122,10 @@ class AppsConfig:
     path: str | None = None  # 未指定時は DEFAULT_APPS_PATH（無くても可）。明示時は必須
 
 
+MODE_NAMES = ("local", "lan", "vpn")
+_CONSTANT_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
 @dataclass(frozen=True)
 class Config:
     instance: str = "default"
@@ -137,6 +142,10 @@ class Config:
     github: GithubConfig = field(default_factory=GithubConfig)
     caffeinate: CaffeinateConfig = field(default_factory=CaffeinateConfig)
     self_monitor: SelfMonitorConfig = field(default_factory=SelfMonitorConfig)
+    # 全体共通の定数（#92）。アプリの env の ``${NAME}`` の展開元（thoth の環境変数より優先）
+    constants: dict[str, str] = field(default_factory=dict)
+    # アプリが modes を省略したときに使う既定（モード名 → env）
+    modes: dict[str, dict[str, str]] = field(default_factory=lambda: {"local": {}})
 
     def resolve_path(self, value: str) -> Path:
         """相対パスは backend/ 基準で解決する。"""
@@ -259,6 +268,47 @@ def _caffeinate(data: dict[str, Any]) -> CaffeinateConfig:
     )
 
 
+def _constants(value: Any) -> dict[str, str]:
+    from thoth.process.env import SECRET_THOTH_VARS
+
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError("constants は 名前: 文字列 のマッピングで指定してください")
+    for k, v in value.items():
+        if not isinstance(k, str) or not _CONSTANT_NAME_RE.match(k):
+            raise ConfigError(
+                f"constants のキー {k!r} は [A-Za-z_][A-Za-z0-9_]* で指定してください"
+            )
+        if k in SECRET_THOTH_VARS:
+            raise ConfigError(f"constants.{k} は秘密情報のため定義できません")
+        if not isinstance(v, str):
+            raise ConfigError(f"constants.{k} は文字列で指定してください")
+    return dict(value)
+
+
+def _modes(value: Any) -> dict[str, dict[str, str]]:
+    if value is None:
+        return {"local": {}}
+    if not isinstance(value, dict) or not value:
+        raise ConfigError("modes は 1 つ以上のモードを持つマッピングで指定してください")
+    out: dict[str, dict[str, str]] = {}
+    for name, m in value.items():
+        if name not in MODE_NAMES:
+            raise ConfigError(f"modes のキーは {' / '.join(MODE_NAMES)} で指定してください")
+        if m is None:
+            m = {}
+        if not isinstance(m, dict) or set(m) - {"env"}:
+            raise ConfigError(f"modes.{name} は env のみを持つマッピングで指定してください")
+        env = m.get("env") or {}
+        if not isinstance(env, dict) or any(
+            not isinstance(k, str) or not isinstance(v, str) for k, v in env.items()
+        ):
+            raise ConfigError(f"modes.{name}.env は 文字列: 文字列 のマッピングで指定してください")
+        out[name] = dict(env)
+    return out
+
+
 def parse_config(raw: Any) -> Config:
     if raw is None:
         raw = {}
@@ -279,6 +329,8 @@ def parse_config(raw: Any) -> Config:
         "github",
         "caffeinate",
         "self_monitor",
+        "constants",
+        "modes",
     }
     if unknown:
         raise ConfigError(f"未知のキーがあります: {sorted(unknown)}")
@@ -320,6 +372,8 @@ def parse_config(raw: Any) -> Config:
         self_monitor=SelfMonitorConfig(
             enabled=_bool(sm.get("enabled", d.self_monitor.enabled), "self_monitor.enabled")
         ),
+        constants=_constants(raw.get("constants")),
+        modes=_modes(raw.get("modes")),
     )
 
 
