@@ -63,6 +63,7 @@ class LogFile:
     size: int | None
     modified_at: datetime | None
     exists: bool
+    inode: int | None = None  # リネーム方式のローテーション後に同じ実体を探すのに使う
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ def list_files(app: App, svc: Service) -> list[LogFile]:
             if not is_generation(path.name, e.name):
                 continue
             try:
-                st = e.stat(follow_symlinks=False)
+                st = os.lstat(e.path)
             except OSError:
                 continue
             if not stat.S_ISREG(st.st_mode):
@@ -123,7 +124,13 @@ def list_files(app: App, svc: Service) -> list[LogFile]:
                 (
                     st.st_mtime,
                     LogFile(
-                        i, e.name, False, st.st_size, datetime.fromtimestamp(st.st_mtime, UTC), True
+                        i,
+                        e.name,
+                        False,
+                        st.st_size,
+                        datetime.fromtimestamp(st.st_mtime, UTC),
+                        True,
+                        st.st_ino,
                     ),
                 )
             )
@@ -131,7 +138,13 @@ def list_files(app: App, svc: Service) -> list[LogFile]:
         try:
             st = path.stat()
             current = LogFile(
-                i, path.name, True, st.st_size, datetime.fromtimestamp(st.st_mtime, UTC), True
+                i,
+                path.name,
+                True,
+                st.st_size,
+                datetime.fromtimestamp(st.st_mtime, UTC),
+                True,
+                st.st_ino,
             )
         except OSError:
             current = LogFile(i, path.name, True, None, None, False)

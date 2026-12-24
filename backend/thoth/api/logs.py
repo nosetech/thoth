@@ -39,6 +39,7 @@ class LogFileOut(BaseModel):
     size: int | None
     modified_at: datetime | None
     exists: bool
+    inode: int | None
 
 
 class LogServiceOut(BaseModel):
