@@ -17,6 +17,8 @@ export type ServiceStatus = {
   state: ServiceState;
   pid: number | null;
   busy: string | null;
+  /** Web 画面のアクセス先（#97）。展開済み。未指定・展開不可は null。 */
+  url: string | null;
 };
 export type ModeOption = { name: string; available: boolean; reason: string | null };
 export type ModeInfo = { mode: string; modes: ModeOption[] };
@@ -51,6 +53,35 @@ export function appStatus(states: ServiceState[], busy: boolean, error: boolean)
 /** 一括操作の対象アプリか。起動は停止中のサービスを持つもの、停止/再起動は実行中のものが対象。 */
 export function isBulkTarget(states: ServiceState[], op: Action): boolean {
   return states.some((s) => (op === "start" ? s === "stopped" : s === "running"));
+}
+
+export type WebLink = {
+  serviceId: string;
+  url: string;
+  /** 開けない理由。null なら開ける。 */
+  blocked: string | null;
+};
+
+/**
+ * サービスの Web 画面へのリンク（#97）。url が無い・操作対象外（定期ジョブ等）は null。
+ * 実行中だけ開ける（ヘルスチェックの結果は問わない）。
+ * busy は画面内で操作中の場合に指定する（省略時は backend の状態）。
+ * stale は状態の取得に失敗している場合。
+ */
+export function webLink(
+  status: ServiceStatus | undefined,
+  { busy, stale = false }: { busy?: string | null; stale?: boolean } = {},
+): WebLink | null {
+  if (!status?.url || status.state === "unsupported") return null;
+  const op = busy ?? status.busy;
+  const blocked = stale
+    ? "状態を取得できないため開けません"
+    : op
+      ? `${OP[op as Action] ?? "操作"}中のため開けません`
+      : status.state !== "running"
+        ? "停止中のため開けません"
+        : null;
+  return { serviceId: status.service_id, url: status.url, blocked };
 }
 
 /** 依存順に並べる（依存先が先）。 */

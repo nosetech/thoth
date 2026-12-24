@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -19,6 +20,32 @@ _REPOSITORY_RE = re.compile(REPOSITORY_PATTERN)
 
 Port = Annotated[int, Field(ge=1, le=65535, strict=True)]
 Argv = Annotated[list[str], Field(min_length=1)]
+
+
+def web_url_problem(url: str) -> str | None:
+    """Web 画面の URL（#97）として使えない理由。使えるなら None。
+
+    ホストは制限しない（thoth はアクセスせず、ブラウザが開くだけ）。
+    ``${VAR}`` の展開前後の両方に使う。
+    """
+    if not url.startswith(("http://", "https://")):
+        return "url は http:// または https:// で始めてください"
+    if any(c.isspace() or not c.isprintable() for c in url):
+        return "url に空白や制御文字は使えません"
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "url の形式が不正です"
+    if "@" in parts.netloc:
+        return "url にユーザー情報（user:pass@）は含められません"
+    if not parts.hostname:
+        return "url にホストを指定してください"
+    if "${" not in parts.netloc:  # 変数を含む場合は展開後に確かめる
+        try:
+            _ = parts.port  # 数値でない・範囲外は ValueError
+        except ValueError:
+            return "url のポート番号が不正です"
+    return None
 
 
 class _Strict(BaseModel):
@@ -168,6 +195,14 @@ class ProcessService(_ServiceBase):
     )  # pid_file の PID のコマンドラインに含まれる文字列
     healthcheck: Healthcheck | None = None
     auto_restart: AutoRestart | None = None  # 省略時は自動再起動しない
+    url: str | None = None  # Web 画面のアクセス先（#97）。指定したサービスだけリンクを出す
+
+    @field_validator("url")
+    @classmethod
+    def _web_url(cls, v: str | None) -> str | None:
+        if v is not None and (problem := web_url_problem(v)):
+            raise ValueError(problem)
+        return v
 
     @model_validator(mode="after")
     def _check_pid_match(self) -> ProcessService:

@@ -19,6 +19,7 @@ import {
   History,
 } from "lucide-react";
 import { HealthChip, HealthLine } from "@/components/apps/HealthParts";
+import { WebLinkAnchor } from "@/components/apps/WebLinkParts";
 import { JobAlert, JobBadge, JobKind, JobLine, JobNote } from "@/components/apps/ScheduledParts";
 import { HealthSheet, type HealthTarget } from "@/components/apps/HealthSheet";
 import {
@@ -52,6 +53,7 @@ import {
   MODES,
   OP,
   topo,
+  webLink,
   type Action,
   type AppDef,
   type AppStatus,
@@ -75,7 +77,13 @@ function omit<T>(o: Record<string, T>, k: string): Record<string, T> {
 const OpIcon = { start: Play, stop: Square, restart: RotateCw };
 const OP_VARIANT = { start: "success", stop: "destructive", restart: "secondary" } as const;
 
-type AppView = { def: AppDef; statuses: ServiceStatus[]; mode: ModeInfo | null };
+type AppView = {
+  def: AppDef;
+  statuses: ServiceStatus[];
+  mode: ModeInfo | null;
+  /** このアプリの状態取得に失敗し、前回の値を表示している。 */
+  stale?: boolean;
+};
 type Msg = { type: "ok" | "error" | "info"; text: string; at: Date };
 
 const APP_ST: Record<AppStatus, { label: string; tone: Tone; Icon: typeof Check | null }> = {
@@ -284,13 +292,15 @@ export function AppsManager() {
     const defs = await apiFetch<AppDef[]>("/api/apps");
     return Promise.all(
       defs.map(async (def): Promise<AppView> => {
+        let stale = false;
         const [statuses, mode] = await Promise.all([
-          apiFetch<ServiceStatus[]>(`/api/apps/${encodeURIComponent(def.id)}/status`).catch(
-            () => appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? [],
-          ),
+          apiFetch<ServiceStatus[]>(`/api/apps/${encodeURIComponent(def.id)}/status`).catch(() => {
+            stale = true;
+            return appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? [];
+          }),
           apiFetch<ModeInfo>(`/api/apps/${encodeURIComponent(def.id)}/mode`).catch(() => null),
         ]);
-        return { def, statuses, mode };
+        return { def, statuses, mode, stale };
       }),
     );
   }, []);
@@ -969,6 +979,7 @@ export function AppsManager() {
               svcBusy={svcBusy}
               locked={!!bulkBusy || !!modeBusy[v.def.id]}
               msg={msgs[v.def.id] ?? null}
+              stale={!!v.stale || pollErr > 0}
               onAppOp={onAppOp}
               onSvcOp={onSvcOp}
               onMode={onMode}
@@ -1027,6 +1038,7 @@ function AppCard({
   busyOp,
   svcBusy,
   locked,
+  stale,
   msg,
   onAppOp,
   onSvcOp,
@@ -1046,6 +1058,7 @@ function AppCard({
   busyOp?: Action;
   svcBusy: Record<string, Action>;
   locked: boolean;
+  stale: boolean;
   msg: Msg | null;
   onAppOp: (v: AppView, op: Action) => void;
   onSvcOp: (v: AppView, s: ServiceDef, op: Action) => void;
@@ -1302,6 +1315,7 @@ function AppCard({
               </li>
             );
           }
+          const link = webLink(ss, { busy: busy ?? ss?.busy ?? busyOp, stale });
           return (
             <li
               key={s.id}
@@ -1313,6 +1327,7 @@ function AppCard({
                 <span className="font-bold">{s.name || s.id}</span>{" "}
                 <span className="text-foreground/60 text-xs">{s.kind}</span>{" "}
                 <RestartChip r={restart[hkey(def.id, s.id)]} err={restartErr} />
+                {link && <WebLinkAnchor link={link} name={`${def.name} の ${s.name || s.id}`} />}
               </div>
               <SvcBadge state={state} busy={busy ?? (ss?.busy as Action | undefined)} />
               <div className="text-foreground/70 flex flex-wrap gap-x-4 text-xs">

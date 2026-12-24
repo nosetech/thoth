@@ -64,6 +64,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `pid_match` | str | | `pid_file` 指定時のみ。PID ファイルの PID を thoth が初めて見るとき、コマンドラインにこの文字列を含まなければ別プロセスとみなす（古い PID ファイル対策） |
 | `healthcheck` | Healthcheck | | 省略時は `port` があれば `tcp`、無ければ PID 生存のみ |
 | `auto_restart` | AutoRestart | | 指定したサービスだけ自動再起動する（省略時は無効）。「自動再起動（#13）」参照 |
+| `url` | str | | Web 画面のアクセス先。指定したサービスだけを Web システムとして扱う（`port` からは推定しない）。「アクセスリンク（#97）」参照 |
 
 **PID の扱い**: thoth 再起動後に保持済み PID を使う際は、PID の再利用による誤 kill を防ぐため、プロセスの起動時刻を記録値と照合し、不一致なら「停止済み」とみなして kill しない（コマンドラインは `exec` で変わり得るため、記録・照合に使わない。他プロセスの引数に含まれる秘密を DB に残さないためでもある）。`pid_file` 指定時も同様に照合する。詳細は「プロセス制御（#5）」。
 
@@ -118,6 +119,27 @@ modes:
 - **IP の渡し方**: thoth を起動するシェルで `LAN_IP` / `TAILSCALE_IP` を環境変数として渡す。取得方法は例えば `LAN_IP=$(ipconfig getifaddr en0)` / `TAILSCALE_IP=$(tailscale ip -4)`。thoth 自身は IP を探索しない（外部コマンドを実行しない）。値は IP アドレス形式でなければ起動を拒否する（`0.0.0.0` / `::` / ループバック / マルチキャストも拒否）。
 - **モードの切替**: `GET /api/apps/{id}/mode`（現在のモードと、各モードの `available` / `reason`）、`PUT /api/apps/{id}/mode`（ボディ `{"mode": "local|lan|vpn"}`、CSRF 対策必須）。未定義のモード・IP 未設定／不正・`LAN_IP` と `TAILSCALE_IP` の同時指定は 422。起動中のサービスがあれば 409（停止してから切り替える）。変更は次回起動から反映され、DB の `app_state` に保存する。既定は `local`。
 - 待ち受けアドレスは、モードが `${LAN_IP}` 等として渡す env・argv をアプリ側が使って決める（thoth は値を渡すのみ）。
+
+### アクセスリンク（#97）
+- `kind: process` のサービスの任意項目 `url`。アプリ単位ではなくサービス単位（1 アプリに複数の Web 画面があってよい）。
+- 読み込み・再読み込み時に検証する: `http://` / `https://` で始まること（`javascript:` などは拒否）、ユーザー情報（`user:pass@`）・空白・制御文字を含まないこと。**ホストは制限しない**（`healthcheck.url` と違い thoth はアクセスせず、ブラウザが開くだけのため。Tailscale のホスト名なども指定できる）。
+- `${VAR}` は `healthcheck.url` と同じく、選択中モードでマージされた定義済み `env` から展開する（`config.yaml` の `constants` や `LAN_IP` は直接参照できないので、`env` を経由する）。`${` を含まない固定の URL はそのまま返す。モードでアクセス先が変わるアプリは、モードごとの `env` で `APP_HOST` などを定義して参照する。
+- `GET /api/apps/{id}/status`（サービス単位も）の `url`（`string | null`）で展開済みの値を返す。未指定・展開できない・展開結果が上の検証やポート番号の形式に反する場合は `null`（status API 全体は失敗させない）。停止中でも値は返す（開けるかは画面側が状態から決める）。
+- **展開結果は API 応答に含まれる。`url` から秘密情報を持つ `env` を参照しないこと。**
+- UI（`components/apps/WebLinkParts.tsx`、判定は `lib/apps.ts` の `webLink`）: APPS のサービス行に「開く」、DASHBOARD の「アプリごとの状態」にアプリごとのリンク（複数あるときは「<サービス> を開く」）。新しいタブで開く（`rel="noopener noreferrer"`）。実行中だけ押せ（ヘルス異常でも可）、停止中・操作中・状態の更新に失敗している間は理由つきの無効表示（`href` を持たない）。cosmic-ui に汎用のリンク部品が無いため、判断を仰いだうえで素の `<a>` と Tailwind のユーティリティだけで実装している（独自 CSS は持たない）。
+
+```yaml
+modes:
+  local: { env: { APP_HOST: "127.0.0.1" } }
+  lan:   { env: { LAN_IP: "${LAN_IP}", APP_HOST: "${LAN_IP}" } }
+  vpn:   { env: { TAILSCALE_IP: "${TAILSCALE_IP}", APP_HOST: "${TAILSCALE_IP}" } }
+services:
+  - id: frontend
+    kind: process
+    start: [npm, run, start]
+    port: 3700
+    url: "http://${APP_HOST}:3700"
+```
 
 ## 3 アプリの表現例
 ```yaml
@@ -210,7 +232,7 @@ apps:
 ## API
 | メソッド・パス | 内容 |
 |---|---|
-| `GET /api/apps/{id}/status` / `GET /api/apps/{id}/services/{id}/status` | `state`（`running` / `stopped` / `unsupported`）、`pid`、PID の出所（`pid_file` / `thoth`）、実行中の操作（`busy`） |
+| `GET /api/apps/{id}/status` / `GET /api/apps/{id}/services/{id}/status` | `state`（`running` / `stopped` / `unsupported`）、`pid`、PID の出所（`pid_file` / `thoth`）、実行中の操作（`busy`）、Web 画面の URL（`url`。「アクセスリンク（#97）」） |
 | `POST /api/apps/{id}/services/{id}/(start\|stop\|restart)` | サービス単体。依存サービスは自動で操作しない |
 | `POST /api/apps/{id}/(start\|stop\|restart)` | アプリ単位。起動は依存順、停止は逆順。既に起動中（停止中）のサービスは `skipped`。起動失敗で以降の起動を中断する。結果はサービスごとに `results` で返す |
 

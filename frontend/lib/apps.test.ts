@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ApiError } from "./api.ts";
-import { appStatus, countResults, errorMessage, isBulkTarget, topo } from "./apps.ts";
+import {
+  appStatus,
+  countResults,
+  errorMessage,
+  isBulkTarget,
+  topo,
+  webLink,
+  type ServiceStatus,
+} from "./apps.ts";
 
 test("appStatus: busy > error > 稼働状況、未対応は除外", () => {
   assert.equal(appStatus(["running"], true, true), "busy");
@@ -61,4 +69,30 @@ test("countResults", () => {
     skipped: 1,
     error: 1,
   });
+});
+
+const WEB: ServiceStatus = {
+  service_id: "web",
+  kind: "process",
+  state: "running",
+  pid: 1,
+  busy: null,
+  url: "http://127.0.0.1:3700",
+};
+
+test("webLink: url が無い・操作対象外はリンクを出さない", () => {
+  assert.equal(webLink(undefined), null);
+  assert.equal(webLink({ ...WEB, url: null }), null);
+  assert.equal(webLink({ ...WEB, state: "unsupported" }), null);
+});
+
+test("webLink: 実行中だけ開ける。操作中・停止中・取得失敗は理由つきで無効", () => {
+  assert.deepEqual(webLink(WEB), { serviceId: "web", url: WEB.url, blocked: null });
+  const reason = (s: Partial<ServiceStatus>, o?: Parameters<typeof webLink>[1]) =>
+    webLink({ ...WEB, ...s }, o)?.blocked;
+  assert.equal(reason({ state: "stopped" }), "停止中のため開けません");
+  assert.equal(reason({ busy: "stop" }), "停止中のため開けません");
+  assert.equal(reason({ busy: "restart" }), "再起動中のため開けません");
+  assert.equal(reason({ state: "stopped" }, { busy: "start" }), "起動中のため開けません");
+  assert.equal(reason({}, { stale: true }), "状態を取得できないため開けません");
 });

@@ -65,10 +65,14 @@ export function useDashboardData(paused: boolean) {
       const defs = await apiFetch<AppDef[]>("/api/apps");
       const views = await Promise.all(
         defs.map(async (def): Promise<DashApp> => {
+          let stale = false;
           const statuses = await apiFetch<ServiceStatus[]>(
             `/api/apps/${encodeURIComponent(def.id)}/status`,
-          ).catch(() => appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? []);
-          return { def, statuses };
+          ).catch(() => {
+            stale = true;
+            return appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? [];
+          });
+          return { def, statuses, stale };
         }),
       );
       const [hl, rl, jl, el, sl] = await Promise.all([healthP, restartP, jobsP, errorsP, secretsP]);

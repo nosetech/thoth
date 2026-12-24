@@ -26,7 +26,7 @@ from sqlalchemy import Engine
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from thoth.apps.schema import App, ProcessService, Service
+from thoth.apps.schema import App, ProcessService, Service, web_url_problem
 from thoth.db.models import AppState, ServiceOperation, ServiceProcess, ServiceSupervision
 from thoth.process.env import ALLOWED_THOTH_VARS, ProcessConfigError, build_env, resolve_argv
 from thoth.process.ps import ProcInfo, process_info
@@ -538,6 +538,20 @@ class ProcessManager:
         self._children[key] = proc
         self._save_record(key, info)
         return None
+
+    def web_url(self, app: App, svc: ProcessService) -> str | None:
+        """選択中モードの env で ``${VAR}`` を展開した Web 画面の URL（#97）。
+
+        未指定、展開できない、展開結果が URL として使えない場合は None。
+        """
+        if svc.url is None or "${" not in svc.url:
+            return svc.url  # 固定の URL は読み込み時に検証済み。env の不備の影響を受けない
+        try:
+            _, defined = self._env(app, svc)
+            url = self._resolve([svc.url], defined, "url")[0]
+        except ProcessError:
+            return None
+        return None if web_url_problem(url) else url
 
     def _env(self, app: App, svc: ProcessService) -> tuple[dict[str, str], dict[str, str]]:
         try:
