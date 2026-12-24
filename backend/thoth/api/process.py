@@ -31,6 +31,7 @@ class ServiceStatusOut(BaseModel):
     pid: int | None = None
     source: str | None = None
     busy: str | None = None
+    url: str | None = None  # Web 画面のアクセス先（#97）。展開済み
 
 
 class ServiceActionOut(BaseModel):
@@ -77,6 +78,7 @@ def _status_out(mgr: ProcessManager, app: App, svc: Service) -> ServiceStatusOut
         pid=st.pid,
         source=st.source,
         busy=st.busy,
+        url=mgr.web_url(app, svc),
     )
 
 

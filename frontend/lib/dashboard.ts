@@ -6,7 +6,12 @@ import { errorsHref, type ServiceErrorSummary } from "./errors.ts";
 import { hasUnackedSecrets, secretCount, secretKinds, type Analysis } from "./ai.ts";
 
 /** ダッシュボードが扱うアプリ（定義 + サービスの現在状態）。 */
-export type DashApp = { def: AppDef; statuses: ServiceStatus[] };
+export type DashApp = {
+  def: AppDef;
+  statuses: ServiceStatus[];
+  /** このアプリの状態取得に失敗し、前回の値を表示している。 */
+  stale?: boolean;
+};
 
 /** 履歴の小さな表示に使う直近件数。 */
 export const MINI_STRIP_SIZE = 10;

@@ -30,6 +30,7 @@ const st = (
   state,
   pid: null,
   busy,
+  url: null,
 });
 const app = (
   id: string,

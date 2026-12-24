@@ -16,15 +16,17 @@ import socket
 import subprocess
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import Engine
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from thoth.apps.schema import App, ProcessService, Service
+from thoth.apps.schema import App, ProcessService, Service, web_url_problem
 from thoth.db.models import AppState, ServiceOperation, ServiceProcess, ServiceSupervision
 from thoth.process.env import ALLOWED_THOTH_VARS, ProcessConfigError, build_env, resolve_argv
 from thoth.process.ps import ProcInfo, process_info
@@ -37,10 +39,14 @@ _PID_FILE_START_WAIT = 10.0  # 起動コマンド正常終了後に PID ファ�
 # PID ファイルの更新時刻より後に始まったプロセスは別物とみなす。起動スクリプトは対象を起動した
 # 直後に PID ファイルを書くため、その遅れ（ps の lstart は秒精度）を吸収する猶予
 _PID_REUSE_TOLERANCE = 2.0
+# 停止の要求が、実行中の自動再起動の完了を待つ上限秒数（起動・停止の待ち時間より十分長くする）
+_AUTO_RESTART_WAIT = 300.0
 
 
 class ProcessError(Exception):
-    """kind: conflict（状態の競合）/ failed（実行失敗）/ unsupported / config（設定不備）。"""
+    """kind: conflict（状態の競合）/ failed（実行失敗）/ unsupported / config（設定不備）/
+    stale（自動再起動の判定が古い。API からの操作では発生しない）。
+    """
 
     def __init__(self, kind: str, message: str):
         self.kind = kind
@@ -123,7 +129,15 @@ def _wait_until(pred: Callable[[], bool], timeout: float, interval: float = 0.2)
 
 
 class ProcessManager:
-    def __init__(self, engine: Engine, log_dir: Path, *, settle: float = 1.0):
+    def __init__(
+        self,
+        engine: Engine,
+        log_dir: Path,
+        *,
+        settle: float = 1.0,
+        constants: Mapping[str, str] | None = None,
+    ):
+        self._constants = dict(constants or {})  # config.yaml の constants（#92）
         self._engine = engine
         self._log_dir = log_dir
         self._settle = settle  # pid_file 無しの起動で「起動直後に終了していないか」を見る秒数
@@ -182,7 +196,7 @@ class ProcessManager:
             self.set_desired((app.id, proc.id), False)
             return self._do_stop(app, proc)
 
-        return self._operate(app, proc, "stop", run)
+        return self._operate(app, proc, "stop", run, stop_request=True)
 
     def restart(self, app: App, svc: Service) -> str | None:
         proc = self._require_process(svc)
@@ -194,12 +208,25 @@ class ProcessManager:
 
         return self._operate(app, proc, "restart", run)
 
-    def auto_restart(self, app: App, svc: ProcessService) -> str | None:
+    def auto_restart(self, app: App, svc: ProcessService, version: datetime) -> str | None:
         """自動再起動（#13）。停止していれば起動、生きたままなら停止してから起動する。
 
         手動の操作と違い、試行回数などの状態はリセットしない。履歴の action は ``auto_restart``。
+        ``version`` は判定に使った記録の ``updated_at``。サービスのロックを取った時点で記録が
+        変わっていれば（判定後に手動の操作があった）、何もせず履歴も残さずに ``stale`` を送出する。
         """
-        return self._operate(app, svc, "auto_restart", lambda: self._restart_body(app, svc))
+
+        def check() -> None:
+            with Session(self._engine) as s:
+                row = s.get(ServiceSupervision, (app.id, svc.id))
+                if row is None or row.updated_at != version:
+                    raise ProcessError(
+                        "stale", "判定後に操作があったため、自動再起動を中止しました"
+                    )
+
+        return self._operate(
+            app, svc, "auto_restart", lambda: self._restart_body(app, svc), precheck=check
+        )
 
     def _restart_body(self, app: App, proc: ProcessService) -> str | None:
         notes: list[str] = []
@@ -239,7 +266,12 @@ class ProcessManager:
             if not isinstance(svc, ProcessService):
                 results.append(self._unsupported(svc, "stop"))
             elif not self.status(app, svc).running:
-                results.append(ServiceResult(svc.id, "stop", "skipped", "起動していません"))
+                # 異常終了中のサービスも、停止の意思は記録する（自動再起動で起動し直さない）
+                self._record_stop_intent(app, svc)
+                if self.status(app, svc).running:  # 待っている間に自動再起動が起動した
+                    results.append(self._try(svc, "stop", lambda svc=svc: self.stop(app, svc)))
+                else:
+                    results.append(ServiceResult(svc.id, "stop", "skipped", "起動していません"))
             else:
                 results.append(self._try(svc, "stop", lambda svc=svc: self.stop(app, svc)))
         return results
@@ -293,20 +325,72 @@ class ProcessManager:
         with self._guard:
             return self._locks.setdefault(key, threading.RLock())
 
+    def _acquire(
+        self, key: tuple[str, str], *, stop_request: bool = False
+    ) -> threading.RLock | None:
+        """サービスのロックを待たずに取る。取れなければ None。
+
+        停止の要求は、実行中の操作が自動再起動（または開始直後）なら、先に停止の意思を記録して
+        から完了を待つ。自動再起動の完了後に稼働したままにしない。手動の操作が実行中なら待たない。
+        """
+        lock = self._lock(key)
+        if lock.acquire(blocking=False):
+            return lock
+        if stop_request:
+            with self._guard:
+                busy = self._busy.get(key)
+            if busy in (None, "auto_restart"):
+                self.set_desired(key, False)
+                if lock.acquire(timeout=_AUTO_RESTART_WAIT):
+                    return lock
+        return None
+
+    def _record_stop_intent(self, app: App, svc: ProcessService) -> None:
+        """停止中のサービスへの停止の要求を、停止の意思として記録する（履歴は残さない）。"""
+        key = (app.id, svc.id)
+        lock = self._acquire(key, stop_request=True)
+        if lock is None:  # 手動の操作の実行中。その結果が意思になる
+            return
+        try:
+            self.set_desired(key, False)
+        finally:
+            lock.release()
+
+    @contextmanager
+    def if_idle(self, key: tuple[str, str]) -> Iterator[bool]:
+        """操作が実行中でなければ、ブロックの間は操作を始めさせない。実行中なら False。"""
+        lock = self._lock(key)
+        acquired = lock.acquire(blocking=False)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                lock.release()
+
     def _operate(
-        self, app: App, svc: ProcessService, action: str, fn: Callable[[], str | None]
+        self,
+        app: App,
+        svc: ProcessService,
+        action: str,
+        fn: Callable[[], str | None],
+        *,
+        precheck: Callable[[], None] | None = None,
+        stop_request: bool = False,
     ) -> str | None:
         key = (app.id, svc.id)
-        # 二重起動を防ぐため、同一サービスの操作は直列化する（待たずに拒否する）
-        lock = self._lock(key)
-        if not lock.acquire(blocking=False):
+        # 二重起動を防ぐため、同一サービスの操作は直列化する（待たずに拒否する。
+        # 停止の要求だけは、実行中の自動再起動の完了を待つ）
+        lock = self._acquire(key, stop_request=stop_request)
+        if lock is None:
             with self._guard:
                 busy = self._busy.get(key, "操作")
             raise ProcessError("conflict", f"別の操作（{busy}）を実行中です")
-        started = datetime.now(UTC)
-        with self._guard:
-            self._busy[key] = action
         try:
+            started = datetime.now(UTC)
+            with self._guard:
+                self._busy[key] = action
+            if precheck is not None:
+                precheck()  # 実行前の中止は履歴に残さない
             try:
                 msg = fn()
             except ProcessError as e:
@@ -340,7 +424,6 @@ class ProcessManager:
             info = process_info(pid) if pid is not None else None
             if info is None:
                 return ServiceStatus(False)
-            rec = self._get_record(key)
             rec = self._get_record(key)
             if rec is not None and rec.pid == info.pid:
                 if rec.proc_started != info.started:  # PID が再利用された別プロセス
@@ -456,9 +539,23 @@ class ProcessManager:
         self._save_record(key, info)
         return None
 
+    def web_url(self, app: App, svc: ProcessService) -> str | None:
+        """選択中モードの env で ``${VAR}`` を展開した Web 画面の URL（#97）。
+
+        未指定、展開できない、展開結果が URL として使えない場合は None。
+        """
+        if svc.url is None or "${" not in svc.url:
+            return svc.url  # 固定の URL は読み込み時に検証済み。env の不備の影響を受けない
+        try:
+            _, defined = self._env(app, svc)
+            url = self._resolve([svc.url], defined, "url")[0]
+        except ProcessError:
+            return None
+        return None if web_url_problem(url) else url
+
     def _env(self, app: App, svc: ProcessService) -> tuple[dict[str, str], dict[str, str]]:
         try:
-            return build_env(app, svc, self._mode(app.id))
+            return build_env(app, svc, self._mode(app.id), constants=self._constants)
         except ProcessConfigError as e:
             raise ProcessError("config", str(e)) from None
 
@@ -601,21 +698,17 @@ class ProcessManager:
 
     def set_desired(self, key: tuple[str, str], desired: bool) -> None:
         """手動の起動・停止の結果を記録する。自動再起動の試行状態はリセットする。"""
-        with Session(self._engine) as s:
-            s.merge(
-                ServiceSupervision(
-                    app_id=key[0],
-                    service_id=key[1],
-                    desired=desired,
-                    attempts=0,
-                    gave_up=False,
-                    last_attempt_at=None,
-                    next_attempt_at=None,
-                    last_message=None,
-                    updated_at=datetime.now(UTC),
-                )
-            )
-            s.commit()
+        self._upsert(
+            ServiceSupervision,
+            key,
+            desired=desired,
+            attempts=0,
+            gave_up=False,
+            last_attempt_at=None,
+            next_attempt_at=None,
+            last_message=None,
+            updated_at=datetime.now(UTC),
+        )
 
     def _mode(self, app_id: str) -> str:
         with Session(self._engine) as s:
@@ -628,16 +721,29 @@ class ProcessManager:
             return None if row is None else _Record(row.pid, row.proc_started)
 
     def _save_record(self, key: tuple[str, str], info: ProcInfo) -> None:
+        self._upsert(
+            ServiceProcess,
+            key,
+            pid=info.pid,
+            proc_started=info.started,
+            recorded_at=datetime.now(UTC),
+        )
+
+    def _upsert(
+        self,
+        model: type[ServiceProcess] | type[ServiceSupervision],
+        key: tuple[str, str],
+        **values,
+    ) -> None:
+        """(app_id, service_id) の行を 1 文で追加または更新する。
+
+        監視スレッドと API は同じサービスを同時に調べて保存するため、``Session.merge``
+        （SELECT してから INSERT）では一意制約違反になる（#88）。
+        """
+        stmt = insert(model).values(app_id=key[0], service_id=key[1], **values)
+        stmt = stmt.on_conflict_do_update(index_elements=["app_id", "service_id"], set_=values)
         with Session(self._engine) as s:
-            s.merge(
-                ServiceProcess(
-                    app_id=key[0],
-                    service_id=key[1],
-                    pid=info.pid,
-                    proc_started=info.started,
-                    recorded_at=datetime.now(UTC),
-                )
-            )
+            s.execute(stmt)
             s.commit()
 
     def _clear_record(self, key: tuple[str, str]) -> None:

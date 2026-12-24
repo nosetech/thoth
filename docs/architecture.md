@@ -38,7 +38,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `description` | str | | 説明 |
 | `workdir` | path | ○ | アプリのルート。サービスの既定作業ディレクトリ（絶対パス、`~` 展開可） |
 | `env` | map[str,str] | | アプリ共通の環境変数 |
-| `modes` | map | | 起動モード定義（後述）。省略時は `local` のみ |
+| `modes` | map | | 起動モード定義（後述）。省略時は `config.yaml` の `modes`（既定は `local` のみ） |
 | `services` | list[Service] | ○ | 1 件以上。`id` はアプリ内で一意 |
 
 ### Service（共通）
@@ -64,6 +64,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `pid_match` | str | | `pid_file` 指定時のみ。PID ファイルの PID を thoth が初めて見るとき、コマンドラインにこの文字列を含まなければ別プロセスとみなす（古い PID ファイル対策） |
 | `healthcheck` | Healthcheck | | 省略時は `port` があれば `tcp`、無ければ PID 生存のみ |
 | `auto_restart` | AutoRestart | | 指定したサービスだけ自動再起動する（省略時は無効）。「自動再起動（#13）」参照 |
+| `url` | str | | Web 画面のアクセス先。指定したサービスだけを Web システムとして扱う（`port` からは推定しない）。「アクセスリンク（#97）」参照 |
 
 **PID の扱い**: thoth 再起動後に保持済み PID を使う際は、PID の再利用による誤 kill を防ぐため、プロセスの起動時刻を記録値と照合し、不一致なら「停止済み」とみなして kill しない（コマンドラインは `exec` で変わり得るため、記録・照合に使わない。他プロセスの引数に含まれる秘密を DB に残さないためでもある）。`pid_file` 指定時も同様に照合する。詳細は「プロセス制御（#5）」。
 
@@ -109,14 +110,36 @@ modes:
   vpn:  { env: { TAILSCALE_IP: "${TAILSCALE_IP}" } }
 ```
 - 排他ルール（既存アプリを踏襲）: **`LAN_IP` と `TAILSCALE_IP` は同時に設定しない**。判定は**選択中のモードが参照する変数**に対して行う。モード選択後に Service へ渡す環境変数（App/Service の `env` とモードの `env` をマージした結果）に `LAN_IP` と `TAILSCALE_IP` の両方が含まれる場合は、起動を拒否しエラーとする。`local` 選択時は両変数を Service に渡さない（thoth の環境に両方設定されていても拒否しない）。
-- `${VAR}` の展開元は、thoth プロセスの環境変数のうち**許可リスト `LAN_IP` / `TAILSCALE_IP` のみ**と、当該 App/Service の `env` で定義したキーとする（それ以外の thoth の環境変数は参照不可、未定義はエラー）。`LAN_IP` / `TAILSCALE_IP` の値は thoth 起動時の環境変数から取得し、YAML に IP を直書きしない。未解決のモードは選択不可（UI で無効表示）。
+- `${VAR}` の展開元は、thoth プロセスの環境変数のうち**許可リスト `LAN_IP` / `TAILSCALE_IP` のみ**と、`config.yaml` の `constants`（#92）、当該 App/Service の `env` で定義したキーとする（優先順位は「App/Service/モードの `env` ＞ `constants` ＞ thoth の環境変数」）（それ以外の thoth の環境変数は参照不可、未定義はエラー）。`LAN_IP` / `TAILSCALE_IP` の値は thoth 起動時の環境変数から取得し、YAML に IP を直書きしない。未解決のモードは選択不可（UI で無効表示）。
 - thoth 自身の backend は常に `127.0.0.1` 固定（#1）。モードは監視対象アプリにのみ作用する。
 - 現在のモードは状態として DB に保存する（登録定義ではない）。
 
 ### モードの選択と IP の渡し方（#6）
+- **全体共通の定数と既定の modes（#92）**: `config.yaml` の `constants`（名前 `[A-Za-z_][A-Za-z0-9_]*` → 文字列。IP 以外の任意の文字列も可、秘密情報 `THOTH_SLACK_WEBHOOK_URL` は不可）を `${NAME}` の展開元に加える。`LAN_IP` / `TAILSCALE_IP` は `constants` に書くか環境変数で渡し、両方あれば `constants` を優先する（IP 検証・排他は従来どおり、`LAN_IP` / `TAILSCALE_IP` にだけ適用）。子プロセスへは選択中モードが参照した変数だけを渡す。`config.yaml` の `modes`（`local` / `lan` / `vpn` の `env`。省略時は `local` のみ）は、アプリが `modes` を省略したときの既定で、アプリ側で書いた `modes` は個別に上書きする。CSRF の許可オリジン（`api/csrf.py`）とモードの `available` 判定は同じ解決処理（`process/env.py` の `public_ips` / `build_env`）を使う。設定の変更は thoth の再起動で反映する（`apps.yaml` の reload では変わらない）。
 - **IP の渡し方**: thoth を起動するシェルで `LAN_IP` / `TAILSCALE_IP` を環境変数として渡す。取得方法は例えば `LAN_IP=$(ipconfig getifaddr en0)` / `TAILSCALE_IP=$(tailscale ip -4)`。thoth 自身は IP を探索しない（外部コマンドを実行しない）。値は IP アドレス形式でなければ起動を拒否する（`0.0.0.0` / `::` / ループバック / マルチキャストも拒否）。
 - **モードの切替**: `GET /api/apps/{id}/mode`（現在のモードと、各モードの `available` / `reason`）、`PUT /api/apps/{id}/mode`（ボディ `{"mode": "local|lan|vpn"}`、CSRF 対策必須）。未定義のモード・IP 未設定／不正・`LAN_IP` と `TAILSCALE_IP` の同時指定は 422。起動中のサービスがあれば 409（停止してから切り替える）。変更は次回起動から反映され、DB の `app_state` に保存する。既定は `local`。
 - 待ち受けアドレスは、モードが `${LAN_IP}` 等として渡す env・argv をアプリ側が使って決める（thoth は値を渡すのみ）。
+
+### アクセスリンク（#97）
+- `kind: process` のサービスの任意項目 `url`。アプリ単位ではなくサービス単位（1 アプリに複数の Web 画面があってよい）。
+- 読み込み・再読み込み時に検証する: `http://` / `https://` で始まること（`javascript:` などは拒否）、ユーザー情報（`user:pass@`）・空白・制御文字を含まないこと。**ホストは制限しない**（`healthcheck.url` と違い thoth はアクセスせず、ブラウザが開くだけのため。Tailscale のホスト名なども指定できる）。
+- `${VAR}` は `healthcheck.url` と同じく、選択中モードでマージされた定義済み `env` から展開する（`config.yaml` の `constants` や `LAN_IP` は直接参照できないので、`env` を経由する）。`${` を含まない固定の URL はそのまま返す。モードでアクセス先が変わるアプリは、モードごとの `env` で `APP_HOST` などを定義して参照する。
+- `GET /api/apps/{id}/status`（サービス単位も）の `url`（`string | null`）で展開済みの値を返す。未指定・展開できない・展開結果が上の検証やポート番号の形式に反する場合は `null`（status API 全体は失敗させない）。停止中でも値は返す（開けるかは画面側が状態から決める）。
+- **展開結果は API 応答に含まれる。`url` から秘密情報を持つ `env` を参照しないこと。**
+- UI（`components/apps/WebLinkParts.tsx`、判定は `lib/apps.ts` の `webLink`）: APPS のサービス行に「開く」、DASHBOARD の「アプリごとの状態」にアプリごとのリンク（複数あるときは「<サービス> を開く」）。新しいタブで開く（`rel="noopener noreferrer"`）。実行中だけ押せ（ヘルス異常でも可）、停止中・操作中・状態の更新に失敗している間は理由つきの無効表示（`href` を持たない）。cosmic-ui に汎用のリンク部品が無いため、判断を仰いだうえで素の `<a>` と Tailwind のユーティリティだけで実装している（独自 CSS は持たない）。
+
+```yaml
+modes:
+  local: { env: { APP_HOST: "127.0.0.1" } }
+  lan:   { env: { LAN_IP: "${LAN_IP}", APP_HOST: "${LAN_IP}" } }
+  vpn:   { env: { TAILSCALE_IP: "${TAILSCALE_IP}", APP_HOST: "${TAILSCALE_IP}" } }
+services:
+  - id: frontend
+    kind: process
+    start: [npm, run, start]
+    port: 3700
+    url: "http://${APP_HOST}:3700"
+```
 
 ## 3 アプリの表現例
 ```yaml
@@ -174,7 +197,7 @@ apps:
 ## セキュリティ方針
 - **起動コマンドは設定ファイルでの登録のみ**。API は `app_id` / `service_id` と操作種別（start/stop/restart）しか受け取らず、コマンド文字列・環境変数・作業ディレクトリを入力として受け付けない。
 - コマンドは argv 配列で `shell=False` 実行。`${VAR}` 展開は許可リスト（`LAN_IP` / `TAILSCALE_IP` と、定義済み `env` のキー）のみで、展開結果をシェルに渡さない。
-- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および thoth の環境変数 `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
+- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および `config.yaml` の `constants` か thoth の環境変数の `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
 - 設定ファイル自体が実行権限を持つため、`config/` は所有者のみ書込可（`0600`/`0700` を推奨、起動時に group/other 書込可なら警告）。
 - ログ・API 応答では環境変数の値を既定でマスクする（キー名のみ表示）。ヘルスチェック URL のホストはループバックと thoth 自身の許可リスト変数に限定し、SSRF を防ぐ。
 - **認証（#25 との関係）**: 現段階の thoth は `127.0.0.1` 固定でローカル利用のみのため認証は設けない。ただし start/stop/reload など変更系 API は、認証導入時に保護対象として一括で扱えるよう、`/api/apps/{id}/services/{id}/(start|stop|restart)`、`/api/apps/{id}/(start|stop|restart)` と `/api/config/reload` に集約する。認証方式は #25 で決定する。LAN/VPN からの操作は、frontend を `LAN_IP` / `TAILSCALE_IP` で公開した場合にその Origin を CSRF で許可することで可能にしている（認証は無いため、信頼できるネットワークでのみ公開すること。backend は常に `127.0.0.1`）。
@@ -195,6 +218,7 @@ apps:
 | `on_unhealthy` | true | プロセスは生きていてもヘルスチェックが `unhealthy` なら再起動する |
 
 - **対象**: 「稼働させたい」サービス = thoth の API（個別・アプリ単位・一括）で起動／再起動に成功し、その後に停止を要求していないもの。`stop` を要求した時点で対象から外れる（停止に失敗しても外れたまま）。この機能の導入前から稼働中のものは、最初の巡回で稼働させたいものとして扱う。thoth の外（スクリプト等）で止めたものは区別できず、再起動される。状態は `service_supervision` に保存し、thoth 再起動後も引き継ぐ。
+- **手動操作の優先（#90）**: 監視が状態を読んでから再起動・保存するまでの間に停止の要求、または起動・再起動の成功があった場合は、手動操作を優先する。記録の版は `service_supervision.updated_at`（手動操作の `set_desired` で変わる。失敗した起動・再起動では変わらず、監視はそのまま判定を実行する）。監視は記録 → 稼働状態の順に読み、`ProcessManager.auto_restart` はサービス単位のロックを取ったあとで版を照合して、変わっていれば何もしない（試行回数に数えず、操作履歴にも残さない）。判定結果の保存（試行回数のリセット・再起動後の記録・上限到達）は版が一致する場合だけ更新する 1 文の `UPDATE` で、上限到達の履歴と警告ログは更新できた場合だけ出す。手動の起動は成功するまで版が変わらないため、操作の実行中は上限到達にしない（次の巡回で判定し直す）。停止の要求は、停止中のサービスへのもの（アプリ単位・一括の停止で `skipped` になる場合を含む。操作履歴は残さない）でも停止の意思として記録する。自動再起動の実行中に届いた停止の要求は、拒否せず（409 にしない）停止の意思を先に記録してから完了を待ち、完了後に停止する。
 - **異常の判定**: プロセスが無い、または `on_unhealthy` かつヘルス状態が `unhealthy`（起動直後の猶予・`failure_threshold` は #12 のとおり）。生きていて異常なら停止してから起動する。
 - **回数・バックオフ・フラッピング**: 異常を見つけたら即 1 回目を試行し、その後は `backoff_initial` から倍々（`backoff_max` まで）の間隔を空けて試行する。`max_retries` 回試行しても次の試行の時点でまだ異常なら**再起動を止める**（`gave_up`）。短時間に異常を繰り返すもの（フラッピング）はこの上限で止まる。`reset_after` の間正常が続けば回数は 0 に戻る。上限到達後は何もしない（手動で起動／停止すると状態がリセットされる）。
 - **記録**: 試行は `service_operation` に `action = auto_restart` で残す（上限到達も `failed` で 1 件）。最新の状況メッセージは `service_supervision.last_message`。
@@ -208,7 +232,7 @@ apps:
 ## API
 | メソッド・パス | 内容 |
 |---|---|
-| `GET /api/apps/{id}/status` / `GET /api/apps/{id}/services/{id}/status` | `state`（`running` / `stopped` / `unsupported`）、`pid`、PID の出所（`pid_file` / `thoth`）、実行中の操作（`busy`） |
+| `GET /api/apps/{id}/status` / `GET /api/apps/{id}/services/{id}/status` | `state`（`running` / `stopped` / `unsupported`）、`pid`、PID の出所（`pid_file` / `thoth`）、実行中の操作（`busy`）、Web 画面の URL（`url`。「アクセスリンク（#97）」） |
 | `POST /api/apps/{id}/services/{id}/(start\|stop\|restart)` | サービス単体。依存サービスは自動で操作しない |
 | `POST /api/apps/{id}/(start\|stop\|restart)` | アプリ単位。起動は依存順、停止は逆順。既に起動中（停止中）のサービスは `skipped`。起動失敗で以降の起動を中断する。結果はサービスごとに `results` で返す |
 
@@ -240,7 +264,7 @@ apps:
 対象は thoth と別セッションで動くため、thoth が停止・再起動しても落ちない。再起動後は DB の記録と PID ファイルから状態を引き継ぐ。
 
 ## 記録
-- `service_process`: PID と起動時刻（PID 再利用の照合用。コマンドラインは保存しない）。
+- `service_process`: PID と起動時刻（PID 再利用の照合用。コマンドラインは保存しない）。状態の取得（監視スレッド・API）が同時に保存するため、`service_process` / `service_supervision` への追加は `INSERT ... ON CONFLICT` の 1 文で行う（#88。`Session.merge` や「取得して無ければ追加」にしない）。
 - `service_operation`: 操作履歴（`action`、`status` = `succeeded` / `failed` / `rejected`、メッセージ、開始・終了時刻（UTC））。メッセージにコマンド引数・環境変数の値は含めない。
 
 # 一括操作（#7）
@@ -299,13 +323,18 @@ apps:
 サービスの `log_paths` を UI で閲覧する（実装: `backend/thoth/logreader/reader.py`、`backend/thoth/api/logs.py`）。参照専用（副作用なし）。デザインは `docs/design-prompt-ui-logs.md` の指示で追加したもの。
 
 - **読める範囲**: アプリ定義の `log_paths`（相対パスはサービスの `workdir` 基準）と、その世代ファイル（`<ログ名>.<サフィックス>` / `-` / `_` 区切り。例 `app.log.1`、`app.log.2026-11-23`。`.gz` などの圧縮済みは対象外、通常ファイルのみ・シンボリックリンクは除外、最大 50 件）だけ。API はパスを受け取らず、`app_id` / `service_id` / `source`（`log_paths` の添字）/ `name`（ファイル名のみ。上記に該当しなければ 404）で指定する。
-- `GET /api/logs`: 全サービスのログファイル一覧（`app_name` / `service_name` と `source` / `name` / `is_current` / `size` / `modified_at` / `exists`）。`log_paths` 未設定のサービスは `files` が空。
+- `GET /api/logs`: 全サービスのログファイル一覧（`app_name` / `service_name` と `source` / `name` / `is_current` / `size` / `modified_at` / `exists` / `inode`。ファイルが無ければ `inode` は `null`）。`log_paths` 未設定のサービスは `files` が空。
 - `GET /api/logs/read`: 既定は末尾 `lines` 行（最大 1000）。`before=<offset>` でその直前の行（過去へ遡る）、`after=<offset>&inode=<inode>` で追記分（追従）。`q`（検索語、大文字小文字無視の部分一致）と `levels`（`error,warn,info,debug` のカンマ区切り）で絞り込む。応答は行（`offset` / `text` / `level`）と `start_offset` / `end_offset` / `size` / `inode` / `has_more_before` / `rotated` / `scan_limited`。ファイルなしは 404、読み取り権限なしは 403。
 - **大きいファイル**: バイトオフセット基準で末尾から 64KB ずつ遡り、必要な行数が集まれば止める。絞り込み時の走査は 1 回 16MB まで（超えたら `scan_limited`）、追従は 1 回 1MB まで。1 行は 8192 文字で切り詰め、不正な UTF-8 は置換する。
 - **ローテーション追従**: `after` 読み取りで、`inode` が変わった（リネーム方式）またはファイルが `offset` より小さくなった（copytruncate 方式）ときにローテーションとみなし、`rotated: true` で新しいファイルの末尾から返す。UI は区切り行を挟んで続ける。世代ファイルは選択肢に出す。日次ローテーションも同じ（新ファイルへの切替を検知）。
 - **書き込み中の行**: 末尾が改行で終わらない行は、更新が 5 秒止まるまで返さない（行の途中で切れて表示されるのを防ぐ）。
 - **レベル**: 行内の `CRITICAL/FATAL/ERROR/WARN(ING)/INFO/DEBUG/TRACE`（単語境界、大文字小文字無視）から `error/warn/info/debug` を推定し、無ければ `null`。
-- UI（`/logs`、`frontend/components/LogsView.tsx`・`components/logviewer/useLogViewer.ts`・`lib/logs.ts`）: cosmic-ui の `Select`（対象選択）/ `Input`（検索）/ `Checkbox`（レベル）/ `Switch`（折り返し）/ `Button` で構成。デザインとの差分: 行頭の日時・レベルは本文の一部として表示（backend は日時を解析しない）、レベルごとの件数・ファイル全体の総行数は出さない、ファイルの切替はタブでなくセレクト。アプリ→サービス→ファイルの選択、等幅・行番号・レベル表示、検索（一致強調・件数）、レベル絞り込み、追従（5 秒ごと。上へスクロールすると停止し「最新へ移動」）、ローテーションの区切り行、末尾のみ表示の注意と「さらに前を読み込む」、各状態（読み込み中・未設定・ファイルなし/読めない・取得エラー・0 件）。画面に保持する行数は 2000 件まで（初回は末尾 500 行、「さらに前を読み込む」は 300 行ずつ）。行番号は画面に読み込んだ範囲内の連番で、ファイル全体の行番号ではない（全行数は数えない）。検索・レベル絞り込みは backend で行い、一致件数は読み込んだ範囲内の件数。
+- UI（`/logs`、`frontend/components/LogsView.tsx`・`components/logviewer/useLogViewer.ts`・`lib/logs.ts`）: cosmic-ui の `Select`（対象選択）/ `Input`（検索）/ `Checkbox`（レベル）/ `Switch`（折り返し）/ `Button` で構成。デザインとの差分: 行頭の日時・レベルは本文の一部として表示（backend は日時を解析しない）、レベルごとの件数・ファイル全体の総行数は出さない、ファイルの切替はタブでなくセレクト。アプリ→サービス→ファイルの選択、等幅・行番号・レベル表示、検索（一致強調・件数）、レベル絞り込み、追従（5 秒ごと。上へスクロールすると停止し「最新へ移動」）、ローテーションの区切り行、末尾のみ表示の注意と「さらに前を読み込む」、各状態（読み込み中・未設定・ファイルなし/読めない・取得エラー・0 件）。画面に保持する行数は 2000 件まで（初回は末尾 500 行、「さらに前を読み込む」は 300 行ずつ。超えた分は反対側の端から捨て、捨てた位置から読み直せる）。行番号は画面に読み込んだ範囲内の連番で、ファイル全体の行番号ではない（全行数は数えない）。検索・レベル絞り込みは backend で行い、一致件数は読み込んだ範囲内の件数。
+- **行のチェックと移動（#99）**: 行のチェックボックスで印を付け、「チェックした行」の一覧から移動する（`components/logviewer/MarkList.tsx`。デザインは `docs/design-prompt-ui-log-mark.md`）。
+  - 識別は「アプリ・サービス・source・inode・バイトオフセット」＋本文（copytruncate では同じ inode・位置に別の行が入るため）。画面の state にだけ持つ（再読み込み・画面移動で消える）。一覧は選択中のログ（同じ source の世代ファイルを含む）の分を、古い世代・ファイル内の位置順に並べる。
+  - 移動は、`GET /api/logs` で inode が一致するファイル（リネーム後の世代を含む）を探し、`after=<offset>&inode=<inode>&lines=1` で先頭行の位置と本文が一致することを確かめる。ファイルが無い・一致しない場合は移動せず「見つかりません」と表示する。現在の絞り込みに一致しない場合も移動せず、「絞り込みを解除して移動」を出す。
+  - 移動後は追従をオフにし、`before=<offset>`（250 行）と `after=<offset>`（250 行。`after` の `lines` は絞り込み前の行数なので、絞り込み中は 1000）を読み込む。末尾から離れている間は「さらに後を読み込む」で読み進め、「最新へ移動」は末尾を読み直す（途中の行を飛ばしてつなげない）。読み進め中にローテーションを検知した場合も、新しいファイルの末尾はつなげない。
+  - デザインとの差分: ファイル全体の行番号・総行数・「何行目へ移動」は出さない（backend は行数を数えない）。一覧の日時は本文の一部として表示する。
 
 # エラー検知（#16）
 

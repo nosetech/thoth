@@ -274,6 +274,7 @@ def test_api_list_and_read(client):
                     "size": 22,
                     "modified_at": c.get("/api/logs").json()[0]["files"][0]["modified_at"],
                     "exists": True,
+                    "inode": (tmp / "app.log").stat().st_ino,
                 }
             ],
         }
@@ -328,3 +329,24 @@ def test_follow_offset_not_past_unterminated_chunk(tmp_path, monkeypatch):
     n = read_after(p, c.end_offset, c.inode, 10, now=OLD + p.stat().st_mtime)
     assert n.end_offset <= p.stat().st_size
     assert n.end_offset == c.end_offset + 8
+
+
+def test_list_files_inode_follows_renamed_generation(tmp_path):
+    app = make_app(tmp_path, ["a.log"])
+    current = tmp_path / "a.log"
+    write(current, ["old"])
+    [before] = list_files(app, app.services[0])
+    assert before.inode == current.stat().st_ino
+
+    os.rename(current, tmp_path / "a.log.1")
+    write(current, ["new"])
+    files = {f.name: f for f in list_files(app, app.services[0])}
+    assert files["a.log.1"].inode == before.inode
+    assert files["a.log"].inode != before.inode
+
+
+def test_list_files_inode_is_none_when_missing(tmp_path):
+    app = make_app(tmp_path, ["a.log"])
+    [f] = list_files(app, app.services[0])
+    assert f.exists is False
+    assert f.inode is None

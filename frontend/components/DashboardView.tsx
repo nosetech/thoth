@@ -15,13 +15,14 @@ import {
 } from "lucide-react";
 import { HealthBadge } from "@/components/apps/HealthParts";
 import { JobBadge } from "@/components/apps/ScheduledParts";
+import { WebLinkAnchor } from "@/components/apps/WebLinkParts";
 import { Badge, Spinner, fmtTime, type Tone } from "@/components/apps/parts";
 import { SevBadge } from "@/components/ErrorsView";
 import { useDashboardData } from "@/components/dashboard/useDashboardData";
 import { useShellStatus } from "@/components/shell/ShellStatus";
 import { EmptyState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
-import type { AppStatus } from "@/lib/apps";
+import { webLink, type AppStatus } from "@/lib/apps";
 import {
   ATTENTION_LABEL,
   appsHref,
@@ -456,6 +457,13 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
                 ).length;
                 const jc = a.def.services.filter((s) => s.kind === "scheduled").length;
                 const n = att.filter((x) => x.appId === a.def.id).length;
+                const links = a.def.services.flatMap((s) => {
+                  const link = webLink(
+                    a.statuses.find((x) => x.service_id === s.id),
+                    { stale: a.stale || d.pollErr > 0 },
+                  );
+                  return link ? [{ link, name: s.name || s.id }] : [];
+                });
                 return (
                   <li
                     key={a.def.id}
@@ -495,6 +503,22 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
                     <GoButton href={appsHref(a.def.id)} label={`${a.def.name} を APPS で開く`}>
                       APPS
                     </GoButton>
+                    {links.length > 0 && (
+                      <div
+                        role="group"
+                        aria-label={`${a.def.name} の Web 画面`}
+                        className="-ms-2 flex w-full flex-wrap gap-x-2"
+                      >
+                        {links.map((l) => (
+                          <WebLinkAnchor
+                            key={l.link.serviceId}
+                            link={l.link}
+                            text={links.length > 1 ? `${l.name} を開く` : "開く"}
+                            name={`${a.def.name} の ${l.name}`}
+                          />
+                        ))}
+                      </div>
+                    )}
                   </li>
                 );
               })}

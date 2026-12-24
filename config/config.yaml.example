@@ -56,3 +56,15 @@ caffeinate:                   # スリープ防止（macOS の caffeinate。画�
 
 self_monitor:                 # thoth 自身（backend / frontend）の監視（LOGS / ERRORS / RESOURCES に「THOTH」が並ぶ）
   enabled: true               # false にすると従来どおり管理対象アプリだけを監視する
+
+# 全体共通の定数（アプリの env の ${NAME} の展開元。優先順位: アプリ/サービス/モードの env ＞ ここ ＞ thoth の環境変数）
+# LAN_IP / TAILSCALE_IP はここに書く代わりに、thoth 起動時の環境変数（.env）で渡してもよい（同名ならここが優先）
+# constants:
+#   LAN_IP: "192.168.1.10"
+#   TAILSCALE_IP: "100.64.0.1"
+
+# アプリが modes を省略したときに使う起動モード（省略時は local のみ）。アプリ側で modes を書けば個別に上書きする
+# modes:
+#   local: {}
+#   lan: { env: { LAN_IP: "${LAN_IP}" } }
+#   vpn: { env: { TAILSCALE_IP: "${TAILSCALE_IP}" } }

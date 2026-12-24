@@ -1,9 +1,11 @@
 "use client";
 
-import { Bug, ChevronDown, CircleX, Info, Search, TriangleAlert, Unplug } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Badge, Spinner, type Tone } from "@/components/apps/parts";
+import { ChevronDown, Info, Search, TriangleAlert, Unplug } from "lucide-react";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Badge, Spinner } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
+import { LEVEL } from "@/components/logviewer/levels";
+import { MarkList, type MarkNote } from "@/components/logviewer/MarkList";
 import { useLogViewer, type LogView } from "@/components/logviewer/useLogViewer";
 import { usePolling } from "@/components/shell/usePolling";
 import { EmptyState, ErrorState, LoadingState } from "@/components/states";
@@ -12,27 +14,26 @@ import { CheckboxControl, CheckboxLabel, CheckboxRoot } from "@/components/ui/ch
 import { Input } from "@/components/ui/input";
 import { SelectField as Field } from "@/components/SelectField";
 import { SwitchControl, SwitchLabel, SwitchRoot } from "@/components/ui/switch";
-import { apiFetch } from "@/lib/api";
+import { ApiError, apiFetch } from "@/lib/api";
 import { appOptionLabel } from "@/lib/builtin";
 import { logTargetFromSearch } from "@/lib/errors";
 import {
   LOG_LEVELS,
   countMatches,
+  fileOfMark,
   formatBytes,
-  olderCount,
+  isSameLine,
+  markKey,
+  marksFor,
+  matchesFilter,
   splitByQuery,
   type LogEntry,
   type LogFile,
   type LogLevel,
+  type LogMark,
+  type LogRead,
   type LogService,
 } from "@/lib/logs";
-
-const LEVEL: Record<LogLevel, { label: string; tone: Tone; Icon: typeof Info; row: string }> = {
-  error: { label: "ERROR", tone: "danger", Icon: CircleX, row: "bg-destructive/10" },
-  warn: { label: "WARN", tone: "warn", Icon: TriangleAlert, row: "bg-amber-400/10" },
-  info: { label: "INFO", tone: "primary", Icon: Info, row: "" },
-  debug: { label: "DEBUG", tone: "muted", Icon: Bug, row: "text-foreground/70" },
-};
 
 const CARD = "border border-primary/30 bg-background/70 p-4";
 const NOTICE = "border-primary/30 flex flex-wrap items-center gap-3 border p-3";
@@ -57,7 +58,24 @@ function Marked({ text, query }: { text: string; query: string }) {
   );
 }
 
-function LogLineRow({ entry, no, query }: { entry: LogEntry; no: number; query: string }) {
+type LineEntry = Extract<LogEntry, { kind: "line" }>;
+
+/** 行は最大 2000 件あるので、変わらない行は描き直さない。 */
+const LogLineRow = memo(function LogLineRow({
+  entry,
+  no,
+  query,
+  marked,
+  flash,
+  onToggle,
+}: {
+  entry: LogEntry;
+  no: number;
+  query: string;
+  marked: boolean;
+  flash: boolean;
+  onToggle: (entry: LineEntry) => void;
+}) {
   if (entry.kind === "rotated") {
     return (
       <li
@@ -69,9 +87,31 @@ function LogLineRow({ entry, no, query }: { entry: LogEntry; no: number; query: 
     );
   }
   const lv = entry.level ? LEVEL[entry.level] : null;
+  const short = entry.text.length > 40 ? `${entry.text.slice(0, 40)}…` : entry.text;
   return (
-    <li className={`flex flex-wrap gap-x-3 px-2 py-0.5 sm:flex-nowrap ${lv?.row ?? ""}`}>
-      <span aria-hidden="true" className="text-foreground/40 w-12 shrink-0 text-right select-none">
+    <li
+      data-key={entry.key}
+      tabIndex={-1}
+      className={`focus:outline-primary grid grid-cols-[auto_auto_1fr] content-start gap-x-3 border-l-4 px-2 py-0.5 -outline-offset-2 focus:outline-2 sm:flex ${
+        marked ? "border-primary" : "border-transparent"
+      } ${flash ? "bg-primary/30" : marked ? "bg-primary/15" : (lv?.row ?? "")}`}
+    >
+      <CheckboxRoot
+        className="relative row-span-2 min-h-10 min-w-8 shrink-0 items-start justify-center gap-0 sm:min-h-0"
+        checked={marked}
+        onCheckedChange={() => onToggle(entry)}
+      >
+        <CheckboxControl className="data-focus-visible:outline-primary data-focus-visible:outline-2" />
+        <CheckboxLabel className="sr-only">
+          {`${lv ? `${lv.label} の` : ""}行をチェック: ${short}`}
+        </CheckboxLabel>
+      </CheckboxRoot>
+      <span
+        aria-hidden="true"
+        className={`w-12 shrink-0 text-right select-none ${
+          marked ? "text-primary font-bold" : "text-foreground/40"
+        }`}
+      >
         {no}
       </span>
       <span className="w-20 shrink-0">
@@ -82,12 +122,12 @@ function LogLineRow({ entry, no, query }: { entry: LogEntry; no: number; query: 
           </Badge>
         )}
       </span>
-      <span className="min-w-0 flex-1">
+      <span className="col-span-2 min-w-0 sm:flex-1">
         <Marked text={entry.text} query={query} />
       </span>
     </li>
   );
-}
+});
 
 /** 区切り行を除いた行に 1 から連番を振る（画面に読み込んだ範囲内の番号）。 */
 function numbered(entries: LogEntry[]): [LogEntry, number][] {
@@ -106,8 +146,15 @@ export function LogsView() {
   const [atBottom, setAtBottom] = useState(true);
   const [tick, setTick] = useState(0);
   const [live, setLive] = useState("");
+  const [marks, setMarks] = useState<ReadonlyMap<string, LogMark>>(new Map());
+  const [lost, setLost] = useState<ReadonlySet<string>>(new Set());
+  const [note, setNote] = useState<MarkNote | null>(null);
+  const [flash, setFlash] = useState<string | null>(null);
   const viewer = useRef<HTMLDivElement>(null);
   const programmatic = useRef(false);
+  const latestFilter = useRef<{ q: string; levels: ReadonlySet<LogLevel> } | null>(null);
+  const moving = useRef(0); // 移動の確認中に別の操作があれば、古い結果を捨てる
+  const shiftAnchor = useRef<{ key: string; top: number } | null>(null);
 
   const announce = useCallback((m: string) => {
     setLive("");
@@ -159,6 +206,9 @@ export function LogsView() {
   const isCurrent = !!file?.is_current;
 
   const filter = useMemo(() => ({ q: q.trim(), levels }), [q, levels]);
+  useLayoutEffect(() => {
+    latestFilter.current = filter;
+  }, [filter]);
   const target = useMemo(
     () =>
       service && file && file.exists
@@ -173,8 +223,46 @@ export function LogsView() {
   );
 
   const follow = tail && isCurrent;
-  const v = useLogViewer(target, filter, follow, tick, loadTargets, announce);
-  usePolling(follow && v.view.status === "ok", () => setTick((t) => t + 1));
+  // 前後の行を入れ替える直前に、見えている先頭の行の位置を覚える
+  const rememberPosition = useCallback(() => {
+    const el = viewer.current;
+    if (!el) return;
+    const top = el.getBoundingClientRect().top;
+    for (const row of el.querySelectorAll<HTMLElement>("[data-key]")) {
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) {
+        shiftAnchor.current = { key: row.dataset.key ?? "", top: rect.top - top };
+        return;
+      }
+    }
+  }, []);
+  const showUnavailable = useCallback(
+    (key: string, kind: MarkNote["kind"]) => {
+      if (kind === "lost") setLost((cur) => new Set(cur).add(key));
+      setNote({ key, kind });
+      announce(
+        kind === "lost"
+          ? "この行は見つかりません"
+          : "この行は現在の絞り込みに一致しないため表示できません",
+      );
+    },
+    [announce],
+  );
+  const onJumpLost = useCallback(
+    (mark: LogMark) => showUnavailable(markKey(mark), "lost"),
+    [showUnavailable],
+  );
+  const v = useLogViewer(
+    target,
+    filter,
+    follow,
+    tick,
+    loadTargets,
+    announce,
+    rememberPosition,
+    onJumpLost,
+  );
+  usePolling(follow && v.view.status === "ok" && !v.detached, () => setTick((t) => t + 1));
 
   // 対象を切り替えたら、現在ファイルは追従オン・世代ファイルはオフに戻す
   const selKey = `${cur?.app}/${cur?.svc}/${cur?.file}`;
@@ -199,21 +287,56 @@ export function LogsView() {
     if (tail) scrollToBottom();
   }, [v.entries, v.view.status, tail, scrollToBottom]);
 
-  // 遡り読み込み後は、読んでいた位置を保つ
-  const prevHeight = useRef(0);
-  useLayoutEffect(() => {
+  /** プログラムからのスクロール（追従の停止とみなさない）。 */
+  const scrollQuietly = useCallback((move: (el: HTMLDivElement) => void) => {
     const el = viewer.current;
-    if (el && v.prependedTick > 0) {
-      programmatic.current = true;
-      el.scrollTop += el.scrollHeight - prevHeight.current;
-      requestAnimationFrame(() => {
-        programmatic.current = false;
-      });
+    if (!el) return;
+    programmatic.current = true;
+    move(el);
+    requestAnimationFrame(() => {
+      programmatic.current = false;
+      setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+    });
+  }, []);
+
+  // 読み込んだ直後の位置: 移動先の行、または末尾
+  useLayoutEffect(() => {
+    const { seq, key } = v.placement;
+    if (seq === 0) return;
+    if (key === null) {
+      scrollToBottom();
+      return;
     }
-  }, [v.prependedTick]);
+    const row = viewer.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`);
+    if (!row) return;
+    viewer.current?.scrollIntoView({ block: "nearest" });
+    scrollQuietly((el) => {
+      const offset = row.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      el.scrollTop += offset - el.clientHeight / 2 + row.offsetHeight / 2;
+    });
+    row.focus({ preventScroll: true });
+    const on = setTimeout(() => setFlash(key), 0);
+    const off = setTimeout(() => setFlash(null), 2400);
+    return () => {
+      clearTimeout(on);
+      clearTimeout(off);
+    };
+  }, [v.placement, scrollToBottom, scrollQuietly]);
+
+  // 前後の読み込み後は、読んでいた位置を保つ
+  useLayoutEffect(() => {
+    const saved = shiftAnchor.current;
+    shiftAnchor.current = null;
+    if (!saved) return;
+    const row = viewer.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(saved.key)}"]`);
+    if (!row) return;
+    scrollQuietly((el) => {
+      el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - saved.top;
+    });
+  }, [v.shiftTick, scrollQuietly]);
+
   const onLoadOlder = () => {
-    if (!v.hasMore || olderCount(v.entries.filter((e) => e.kind === "line").length) === 0) return;
-    prevHeight.current = viewer.current?.scrollHeight ?? 0;
+    if (!v.hasMore) return;
     setTail(false);
     void v.loadOlder();
   };
@@ -229,14 +352,122 @@ export function LogsView() {
     }
   };
   const jumpLatest = () => {
-    scrollToBottom();
+    moving.current++;
+    // 末尾から離れた範囲を表示しているときは、途中を飛ばさないよう末尾を読み直す
+    if (v.detached) v.reloadTail();
+    else scrollToBottom();
     if (isCurrent) {
       setTail(true);
-      announce("追従を再開しました");
+      announce(v.detached ? "ファイルの末尾へ移動し、追従を再開しました" : "追従を再開しました");
+    } else if (v.detached) {
+      announce("ファイルの末尾へ移動しました");
     }
   };
 
+  const name = file?.name;
+  const toggleMark = useCallback(
+    (e: LineEntry) => {
+      if (!service || !file || !name) return;
+      const mark: LogMark = {
+        appId: service.app_id,
+        serviceId: service.service_id,
+        source: file.source,
+        inode: e.inode,
+        offset: e.offset,
+        text: e.text,
+        level: e.level,
+        name,
+      };
+      const key = markKey(mark);
+      setMarks((cur) => {
+        const next = new Map(cur);
+        if (!next.delete(key)) next.set(key, mark);
+        return next;
+      });
+      setNote((n) => (n?.key === key ? null : n));
+    },
+    [service, file, name],
+  );
+
+  const removeMarks = (list: LogMark[]) => {
+    const keys = new Set(list.map(markKey));
+    setMarks((cur) => new Map([...cur].filter(([k]) => !keys.has(k))));
+    setLost((cur) => new Set([...cur].filter((k) => !keys.has(k))));
+    setNote((n) => (n && keys.has(n.key) ? null : n));
+  };
+
+  /** チェックした行へ移動する。行が無い・絞り込みに一致しないときは、表示を変えずに理由を示す。 */
+  const moveTo = async (mark: LogMark, clearFilter: boolean) => {
+    const my = ++moving.current;
+    const key = markKey(mark);
+    const fail = (kind: MarkNote["kind"]) => showUnavailable(key, kind);
+    let found: LogFile | null;
+    try {
+      // ローテーション後は世代ファイルに移っているので、一覧を取り直して inode で探す
+      const list = await apiFetch<LogService[]>("/api/logs");
+      if (my !== moving.current) return;
+      setTargets(list);
+      const svc = list.find((t) => t.app_id === mark.appId && t.service_id === mark.serviceId);
+      found = svc ? fileOfMark(mark, svc.files) : null;
+      if (!found) return fail("lost");
+      const probe = await apiFetch<LogRead>("/api/logs/read", {
+        query: {
+          app_id: mark.appId,
+          service_id: mark.serviceId,
+          source: mark.source,
+          name: found.name,
+          after: mark.offset,
+          inode: mark.inode,
+          lines: 1,
+        },
+      });
+      if (my !== moving.current) return;
+      if (!isSameLine(mark, probe)) return fail("lost");
+    } catch (e) {
+      if (my !== moving.current) return;
+      if (e instanceof ApiError && e.status === 404) return fail("lost");
+      announce("行を確認できませんでした。もう一度お試しください");
+      return;
+    }
+    // 確認している間に絞り込みが変わっていても、今の条件で移動する
+    const now = latestFilter.current ?? filter;
+    if (!clearFilter && !matchesFilter(mark, now.q, now.levels)) return fail("filtered");
+    const nextFilter = clearFilter ? { q: "", levels: new Set(LOG_LEVELS) } : now;
+    if (clearFilter) {
+      setQ("");
+      setLevels(nextFilter.levels);
+    }
+    setNote(null);
+    setLost((cur) => new Set([...cur].filter((k) => k !== key)));
+    setTail(false);
+    setSel({ app: mark.appId, svc: mark.serviceId, file: fileKey(found) });
+    setLastSelKey(`${mark.appId}/${mark.serviceId}/${fileKey(found)}`);
+    v.jumpTo(
+      mark,
+      { appId: mark.appId, serviceId: mark.serviceId, source: mark.source, name: found.name },
+      nextFilter,
+    );
+    announce(`${found.name} のチェックした行へ移動します`);
+  };
+
+  // 絞り込みを変えて一致するようになったら、不一致の表示は消す
+  const noted = note ? marks.get(note.key) : undefined;
+  const shownNote =
+    note?.kind === "filtered" && noted && matchesFilter(noted, filter.q, filter.levels)
+      ? null
+      : note;
+
+  const listed =
+    service && file
+      ? marksFor(
+          marks,
+          { appId: service.app_id, serviceId: service.service_id, source: file.source },
+          service.files,
+        )
+      : [];
+
   const pick = (appId: string, svcId?: string) => {
+    moving.current++;
     const list = (targets ?? []).filter((t) => t.app_id === appId);
     const s =
       list.find((t) => t.service_id === svcId) ?? list.find((t) => t.files.length > 0) ?? list[0];
@@ -247,7 +478,6 @@ export function LogsView() {
   const lineCount = v.entries.filter((e) => e.kind === "line").length;
   const matches = useMemo(() => countMatches(v.entries, filter.q), [v.entries, filter.q]);
   const filtered = filter.q !== "" || levels.size < LOG_LEVELS.length;
-  const older = olderCount(lineCount);
 
   // 検索の一致件数は、入力が落ち着いてから 1 回だけ読み上げる
   useEffect(() => {
@@ -304,7 +534,10 @@ export function LogsView() {
               label="ログファイル"
               items={service.files.map((f) => ({ value: fileKey(f), label: fileLabel(f) }))}
               value={file ? fileKey(file) : ""}
-              onChange={(f) => cur && setSel({ ...cur, file: f })}
+              onChange={(f) => {
+                moving.current++;
+                if (cur) setSel({ ...cur, file: f });
+              }}
             />
           )}
         </div>
@@ -371,38 +604,63 @@ export function LogsView() {
         )}
       </section>
 
-      {v.view.status === "ok" && v.hasMore && (
+      <MarkList
+        marks={listed}
+        files={service?.files ?? []}
+        selected={file}
+        lost={lost}
+        note={shownNote}
+        onMove={(m, clear) => void moveTo(m, clear)}
+        onRemove={(m) => removeMarks([m])}
+        onClear={() => {
+          removeMarks(listed);
+          announce("チェックをすべて解除しました");
+        }}
+      />
+
+      {v.view.status === "ok" && (v.hasMore || v.detached || v.stale) && (
         <div className={`${NOTICE} mb-3`}>
           <Info size={18} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <strong>
-              末尾 {lineCount.toLocaleString()} 行のみ表示
+              {v.hasMoreAfter || v.stale
+                ? `途中の範囲の ${lineCount.toLocaleString()} 行を表示`
+                : v.detached
+                  ? `${lineCount.toLocaleString()} 行を表示`
+                  : `末尾 ${lineCount.toLocaleString()} 行のみ表示`}
               {file?.size != null && `(ファイルサイズ ${formatBytes(file.size)})`}
             </strong>
             <p className="text-foreground/70 text-xs">
-              {older === 0
-                ? "表示できる上限に達しました。それより前はファイルを直接確認してください。"
-                : "大きいファイルは末尾の一部だけを読み込んでいます。"}
+              {v.stale
+                ? "読み込み中にログがローテーションされました。「最新へ移動」で新しいファイルを表示します。"
+                : v.hasMoreAfter
+                  ? "末尾から離れた途中の範囲を表示しています。新しい行は下の「さらに後を読み込む」か「最新へ移動」で表示します。"
+                  : v.detached
+                    ? "移動先の周辺を表示しています。新しく追記された行は「最新へ移動」で表示します。"
+                    : "大きいファイルは末尾の一部だけを読み込んでいます。"}
             </p>
           </div>
-          <Button type="button" onClick={onLoadOlder} disabled={v.loadingOlder || older === 0}>
-            {v.loadingOlder ? (
-              <Spinner size={15} />
-            ) : (
-              <ChevronDown className="rotate-180" size={15} aria-hidden="true" />
-            )}
-            <span className="ms-1.5">さらに前を読み込む</span>
-          </Button>
+          {v.hasMore && (
+            <Button type="button" onClick={onLoadOlder} disabled={v.loadingOlder}>
+              {v.loadingOlder ? (
+                <Spinner size={15} />
+              ) : (
+                <ChevronDown className="rotate-180" size={15} aria-hidden="true" />
+              )}
+              <span className="ms-1.5">さらに前を読み込む</span>
+            </Button>
+          )}
         </div>
       )}
       {v.view.status === "ok" && v.scanLimited && (
         <div role="status" className={`${NOTICE} mb-3 border-amber-400/60 text-amber-300`}>
           <TriangleAlert size={18} aria-hidden="true" />
           <div>
-            <strong>絞り込みの対象はファイルの末尾の一部です</strong>
+            <strong>絞り込みの対象はファイルの一部です</strong>
             <p className="text-xs">
-              大きいファイルのため、検索・レベル絞り込みは末尾の約 16MB
-              だけを調べました。一致する行がこれより前にある可能性があります。
+              {v.detached
+                ? "大きいファイルのため、検索・レベル絞り込みは一度に約 16MB までしか調べません。一致する行がこれより前にある可能性があります。"
+                : "大きいファイルのため、検索・レベル絞り込みは末尾の約 16MB だけを調べました。一致する行がこれより前にある可能性があります。"}
             </p>
           </div>
         </div>
@@ -446,12 +704,49 @@ export function LogsView() {
             )}
             <ol>
               {numbered(v.entries).map(([e, no]) => (
-                <LogLineRow key={e.key} entry={e} no={no} query={filter.q} />
+                <LogLineRow
+                  key={e.key}
+                  entry={e}
+                  no={no}
+                  query={filter.q}
+                  marked={
+                    e.kind === "line" &&
+                    !!service &&
+                    !!file &&
+                    marks.has(
+                      markKey({
+                        appId: service.app_id,
+                        serviceId: service.service_id,
+                        source: file.source,
+                        inode: e.inode,
+                        offset: e.offset,
+                        text: e.text,
+                      }),
+                    )
+                  }
+                  flash={flash === e.key}
+                  onToggle={toggleMark}
+                />
               ))}
             </ol>
           </div>
-          {!atBottom && (
-            <div className="absolute right-6 bottom-6">
+          {v.hasMoreAfter && (
+            <div className="border-primary/30 mt-2 flex flex-wrap items-center justify-between gap-2 border-t pt-2">
+              <span className="text-foreground/60 text-xs">
+                表示している範囲より後に行があります
+              </span>
+              <Button type="button" onClick={() => void v.loadNewer()} disabled={v.loadingNewer}>
+                {v.loadingNewer ? (
+                  <Spinner size={15} />
+                ) : (
+                  <ChevronDown size={15} aria-hidden="true" />
+                )}
+                <span className="ms-1.5">さらに後を読み込む</span>
+              </Button>
+            </div>
+          )}
+          {(!atBottom || v.detached || v.stale) && (
+            <div className={`absolute right-6 ${v.hasMoreAfter ? "bottom-20" : "bottom-6"}`}>
               <Button type="button" onClick={jumpLatest}>
                 <ChevronDown size={15} aria-hidden="true" />
                 <span className="ms-1.5">最新へ移動</span>
@@ -468,6 +763,7 @@ export function LogsView() {
               ? "追従中は 5 秒ごとに新しい行を末尾へ追加します。上へスクロールすると追従を止めます。"
               : "追従はオフです。「最新へ移動」または「追従オフ」ボタンで再開できます。"
             : "これはローテーション済みの世代ファイルです(追従しません)。"}
+          行の先頭のチェックボックスで印を付けると、絞り込みや対象ファイルを変えた後でもその行へ移動できます(画面を開いている間だけ保持)。
         </p>
       )}
     </>

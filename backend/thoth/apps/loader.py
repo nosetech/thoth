@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -9,7 +10,7 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from thoth.apps.schema import App, AppsFile, ProcessService
+from thoth.apps.schema import App, AppsFile, Mode, ProcessService
 
 # 組み込みアプリ（thoth 自身の監視 #72）の id。apps.yaml では使えない
 RESERVED_APP_IDS = frozenset({"thoth"})
@@ -143,9 +144,15 @@ def _find_cycle(graph: dict[str, list[str]]) -> list[str] | None:
     return None
 
 
-def load_apps(path: str | Path, *, required: bool = False) -> AppRegistry:
+def load_apps(
+    path: str | Path,
+    *,
+    required: bool = False,
+    default_modes: Mapping[str, Mode] | None = None,
+) -> AppRegistry:
     """``apps.yaml`` と同階層の ``apps.d/*.yaml``（辞書順）を読み込む。
 
+    ``modes`` を省略したアプリには ``default_modes``（config.yaml の modes）を適用する。
     ファイルが無ければ空の定義。不正な場合は全エラーをまとめた AppsConfigError。
     """
     p = Path(path)
@@ -166,7 +173,12 @@ def load_apps(path: str | Path, *, required: bool = False) -> AppRegistry:
     for f in files:
         parsed, errs = _parse_file(f)
         errors.extend(errs)
-        apps.extend(parsed)
+        apps.extend(
+            a.model_copy(update={"modes": dict(default_modes)})
+            if default_modes is not None and "modes" not in a.model_fields_set
+            else a
+            for a in parsed
+        )
         sources.extend([f.name] * len(parsed))
     if not errors:
         errors = _validate_semantics(apps, sources)
