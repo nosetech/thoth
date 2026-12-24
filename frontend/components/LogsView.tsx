@@ -618,14 +618,16 @@ export function LogsView() {
         }}
       />
 
-      {v.view.status === "ok" && (v.hasMore || v.hasMoreAfter || v.stale) && (
+      {v.view.status === "ok" && (v.hasMore || v.detached || v.stale) && (
         <div className={`${NOTICE} mb-3`}>
           <Info size={18} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <strong>
               {v.hasMoreAfter || v.stale
                 ? `途中の範囲の ${lineCount.toLocaleString()} 行を表示`
-                : `末尾 ${lineCount.toLocaleString()} 行のみ表示`}
+                : v.detached
+                  ? `${lineCount.toLocaleString()} 行を表示`
+                  : `末尾 ${lineCount.toLocaleString()} 行のみ表示`}
               {file?.size != null && `(ファイルサイズ ${formatBytes(file.size)})`}
             </strong>
             <p className="text-foreground/70 text-xs">
@@ -633,7 +635,9 @@ export function LogsView() {
                 ? "読み込み中にログがローテーションされました。「最新へ移動」で新しいファイルを表示します。"
                 : v.hasMoreAfter
                   ? "末尾から離れた途中の範囲を表示しています。新しい行は下の「さらに後を読み込む」か「最新へ移動」で表示します。"
-                  : "大きいファイルは末尾の一部だけを読み込んでいます。"}
+                  : v.detached
+                    ? "移動先の周辺を表示しています。新しく追記された行は「最新へ移動」で表示します。"
+                    : "大きいファイルは末尾の一部だけを読み込んでいます。"}
             </p>
           </div>
           {v.hasMore && (
