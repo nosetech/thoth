@@ -77,7 +77,13 @@ function omit<T>(o: Record<string, T>, k: string): Record<string, T> {
 const OpIcon = { start: Play, stop: Square, restart: RotateCw };
 const OP_VARIANT = { start: "success", stop: "destructive", restart: "secondary" } as const;
 
-type AppView = { def: AppDef; statuses: ServiceStatus[]; mode: ModeInfo | null };
+type AppView = {
+  def: AppDef;
+  statuses: ServiceStatus[];
+  mode: ModeInfo | null;
+  /** このアプリの状態取得に失敗し、前回の値を表示している。 */
+  stale?: boolean;
+};
 type Msg = { type: "ok" | "error" | "info"; text: string; at: Date };
 
 const APP_ST: Record<AppStatus, { label: string; tone: Tone; Icon: typeof Check | null }> = {
@@ -286,13 +292,15 @@ export function AppsManager() {
     const defs = await apiFetch<AppDef[]>("/api/apps");
     return Promise.all(
       defs.map(async (def): Promise<AppView> => {
+        let stale = false;
         const [statuses, mode] = await Promise.all([
-          apiFetch<ServiceStatus[]>(`/api/apps/${encodeURIComponent(def.id)}/status`).catch(
-            () => appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? [],
-          ),
+          apiFetch<ServiceStatus[]>(`/api/apps/${encodeURIComponent(def.id)}/status`).catch(() => {
+            stale = true;
+            return appsRef.current?.find((v) => v.def.id === def.id)?.statuses ?? [];
+          }),
           apiFetch<ModeInfo>(`/api/apps/${encodeURIComponent(def.id)}/mode`).catch(() => null),
         ]);
-        return { def, statuses, mode };
+        return { def, statuses, mode, stale };
       }),
     );
   }, []);
@@ -971,7 +979,7 @@ export function AppsManager() {
               svcBusy={svcBusy}
               locked={!!bulkBusy || !!modeBusy[v.def.id]}
               msg={msgs[v.def.id] ?? null}
-              stale={pollErr > 0}
+              stale={!!v.stale || pollErr > 0}
               onAppOp={onAppOp}
               onSvcOp={onSvcOp}
               onMode={onMode}

@@ -21,7 +21,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from sqlalchemy import Engine
 from sqlalchemy.dialects.sqlite import insert
@@ -545,20 +544,14 @@ class ProcessManager:
 
         未指定、展開できない、展開結果が URL として使えない場合は None。
         """
-        if svc.url is None:
-            return None
+        if svc.url is None or "${" not in svc.url:
+            return svc.url  # 固定の URL は読み込み時に検証済み。env の不備の影響を受けない
         try:
             _, defined = self._env(app, svc)
             url = self._resolve([svc.url], defined, "url")[0]
         except ProcessError:
             return None
-        if web_url_problem(url):
-            return None
-        try:
-            _ = urlsplit(url).port  # 数値でない・範囲外のポートは ValueError
-        except ValueError:
-            return None
-        return url
+        return None if web_url_problem(url) else url
 
     def _env(self, app: App, svc: ProcessService) -> tuple[dict[str, str], dict[str, str]]:
         try:

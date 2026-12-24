@@ -40,6 +40,11 @@ def web_url_problem(url: str) -> str | None:
         return "url にユーザー情報（user:pass@）は含められません"
     if not parts.hostname:
         return "url にホストを指定してください"
+    if "${" not in parts.netloc:  # 変数を含む場合は展開後に確かめる
+        try:
+            _ = parts.port  # 数値でない・範囲外は ValueError
+        except ValueError:
+            return "url のポート番号が不正です"
     return None
 
 

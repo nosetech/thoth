@@ -4,7 +4,7 @@ import type { WebLink } from "@/lib/apps";
 // cosmic-ui に汎用のリンク部品が無いため、判断を仰いだうえで素の <a> と Tailwind の
 // ユーティリティだけの小部品とした（#97）。
 const BASE =
-  "focus-visible:outline-primary inline-flex min-h-11 min-w-11 items-center gap-1 px-2 text-xs whitespace-nowrap outline-none focus-visible:outline-2";
+  "focus-visible:outline-primary inline-flex min-h-11 min-w-11 items-center gap-1 px-2 text-xs break-all outline-none focus-visible:outline-2";
 
 /** 管理アプリの Web 画面を新しいタブで開くリンク。開けない場合は理由つきの無効表示。 */
 export function WebLinkAnchor({

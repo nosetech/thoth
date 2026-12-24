@@ -460,7 +460,7 @@ function Normal({ apps, d }: { apps: DashApp[]; d: ReturnType<typeof useDashboar
                 const links = a.def.services.flatMap((s) => {
                   const link = webLink(
                     a.statuses.find((x) => x.service_id === s.id),
-                    { stale: d.pollErr > 0 },
+                    { stale: a.stale || d.pollErr > 0 },
                   );
                   return link ? [{ link, name: s.name || s.id }] : [];
                 });

@@ -70,6 +70,8 @@ def test_url_is_optional(tmp_path):
         "http://user@example.com",
         "http://exa mple.com",
         "http://[::1",
+        "http://example.com:abc",
+        "http://example.com:99999",
     ],
 )
 def test_invalid_url(tmp_path, url):
@@ -92,14 +94,14 @@ def engine(tmp_path):
     e.dispose()
 
 
-def statuses(tmp_path, engine, url, mode=None, constants=None):
+def statuses(tmp_path, engine, url, mode=None):
     if mode:
         from sqlalchemy.orm import Session
 
         with Session(engine) as s:
             s.merge(AppState(app_id="demo", mode=mode))
             s.commit()
-    mgr = ProcessManager(engine, tmp_path / "logs", constants=constants)
+    mgr = ProcessManager(engine, tmp_path / "logs")
     holder = RegistryHolder(write_apps(tmp_path, url), required=True)
     fastapi_app.dependency_overrides[get_registry_holder] = lambda: holder
     fastapi_app.dependency_overrides[get_process_manager] = lambda: mgr
@@ -136,3 +138,19 @@ def test_status_url_rejects_userinfo_after_expansion(tmp_path, engine):
     mgr = ProcessManager(engine, tmp_path / "logs")
     app = load_apps(p).apps[0]
     assert mgr.web_url(app, app.services[0]) is None
+
+
+def test_status_url_expands_constants_via_env(tmp_path, engine):
+    p = write_apps(tmp_path, "http://${APP_HOST}/")
+    p.write_text(p.read_text().replace('APP_HOST: "127.0.0.1"', 'APP_HOST: "${MY_HOST}"'))
+    mgr = ProcessManager(engine, tmp_path / "logs", constants={"MY_HOST": "mac.example"})
+    app = load_apps(p).apps[0]
+    assert mgr.web_url(app, app.services[0]) == "http://mac.example/"
+
+
+def test_fixed_url_is_not_affected_by_broken_env(tmp_path, engine):
+    p = write_apps(tmp_path, "http://127.0.0.1:3700")
+    p.write_text(p.read_text().replace('APP_HOST: "127.0.0.1"', 'APP_HOST: "${UNDEFINED}"'))
+    mgr = ProcessManager(engine, tmp_path / "logs")
+    app = load_apps(p).apps[0]
+    assert mgr.web_url(app, app.services[0]) == "http://127.0.0.1:3700"
