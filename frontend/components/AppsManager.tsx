@@ -19,6 +19,7 @@ import {
   History,
 } from "lucide-react";
 import { HealthChip, HealthLine } from "@/components/apps/HealthParts";
+import { WebLinkAnchor } from "@/components/apps/WebLinkParts";
 import { JobAlert, JobBadge, JobKind, JobLine, JobNote } from "@/components/apps/ScheduledParts";
 import { HealthSheet, type HealthTarget } from "@/components/apps/HealthSheet";
 import {
@@ -52,6 +53,7 @@ import {
   MODES,
   OP,
   topo,
+  webLink,
   type Action,
   type AppDef,
   type AppStatus,
@@ -969,6 +971,7 @@ export function AppsManager() {
               svcBusy={svcBusy}
               locked={!!bulkBusy || !!modeBusy[v.def.id]}
               msg={msgs[v.def.id] ?? null}
+              stale={pollErr > 0}
               onAppOp={onAppOp}
               onSvcOp={onSvcOp}
               onMode={onMode}
@@ -1027,6 +1030,7 @@ function AppCard({
   busyOp,
   svcBusy,
   locked,
+  stale,
   msg,
   onAppOp,
   onSvcOp,
@@ -1046,6 +1050,7 @@ function AppCard({
   busyOp?: Action;
   svcBusy: Record<string, Action>;
   locked: boolean;
+  stale: boolean;
   msg: Msg | null;
   onAppOp: (v: AppView, op: Action) => void;
   onSvcOp: (v: AppView, s: ServiceDef, op: Action) => void;
@@ -1302,6 +1307,7 @@ function AppCard({
               </li>
             );
           }
+          const link = webLink(ss, { busy: busy ?? ss?.busy ?? busyOp, stale });
           return (
             <li
               key={s.id}
@@ -1313,6 +1319,7 @@ function AppCard({
                 <span className="font-bold">{s.name || s.id}</span>{" "}
                 <span className="text-foreground/60 text-xs">{s.kind}</span>{" "}
                 <RestartChip r={restart[hkey(def.id, s.id)]} err={restartErr} />
+                {link && <WebLinkAnchor link={link} name={`${def.name} の ${s.name || s.id}`} />}
               </div>
               <SvcBadge state={state} busy={busy ?? (ss?.busy as Action | undefined)} />
               <div className="text-foreground/70 flex flex-wrap gap-x-4 text-xs">
