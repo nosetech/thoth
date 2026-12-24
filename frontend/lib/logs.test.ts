@@ -8,6 +8,11 @@ import {
   prependEntries,
   appendEntries,
   classifyLogError,
+  EMPTY_WINDOW,
+  followed,
+  rotated,
+  withNewer,
+  withOlder,
   fileOfMark,
   isSameLine,
   markKey,
@@ -21,6 +26,7 @@ import {
   type LogFile,
   type LogMark,
   type LogRead,
+  type LogWindow,
 } from "./logs.ts";
 
 const line = (offset: number, text: string): LogEntry => ({
@@ -195,4 +201,71 @@ test("prependEntries: 上限を超えたら末尾を捨てて、続きの位置�
   assert.equal(over.entries.length, MAX_ENTRIES);
   assert.equal(firstOffset(over.entries), 0);
   assert.equal(over.droppedFrom, 1000 + MAX_ENTRIES - 300);
+});
+
+const rowsAt = (from: number, n: number, inode = 1) =>
+  toEntries(
+    Array.from({ length: n }, (_, i) => ({ offset: from + i, text: "x", level: null })),
+    0,
+    inode,
+  );
+
+const readAt = (over: Partial<LogRead> = {}): LogRead => ({
+  lines: [],
+  start_offset: 0,
+  end_offset: 0,
+  size: 10000,
+  inode: 1,
+  has_more_before: true,
+  rotated: false,
+  scan_limited: false,
+  ...over,
+});
+
+const windowOf = (from: number, n: number): LogWindow => ({
+  ...EMPTY_WINDOW,
+  entries: rowsAt(from, n),
+  startOffset: from,
+  endOffset: from + n,
+  inode: 1,
+  hasMore: true,
+});
+
+test("追従と「さらに前」はどちらが先に完了しても行が欠けない", () => {
+  const w = windowOf(500, 10);
+  const older = (x: typeof w) => withOlder(x, 500, readAt({ start_offset: 200 }), rowsAt(200, 300));
+  const follow = (x: typeof w) => followed(x, 510, readAt({ end_offset: 513 }), rowsAt(510, 3));
+  for (const got of [follow(older(w)), older(follow(w))]) {
+    assert.equal(got.entries.length, 313);
+    assert.deepEqual([got.startOffset, got.endOffset], [200, 513]);
+  }
+});
+
+test("末尾を削った後に届いた追従の応答は捨てる", () => {
+  const w = windowOf(1000, MAX_ENTRIES);
+  const older = withOlder(w, 1000, readAt({ start_offset: 700 }), rowsAt(700, 300));
+  assert.equal(older.detached, true);
+  assert.equal(older.endOffset, 1000 + MAX_ENTRIES - 300);
+  assert.equal(followed(older, w.endOffset, readAt({ end_offset: 9000 }), rowsAt(0, 1)), older);
+});
+
+test("ローテーション前の行が残る間は「さらに前」を出さない", () => {
+  const w = windowOf(5000, MAX_ENTRIES);
+  const sep: LogEntry = { kind: "rotated", key: "r", at: "10:00:00" };
+  const r = rotated(w, w.endOffset, readAt({ inode: 2, end_offset: 3 }), sep, rowsAt(0, 3, 2));
+  const next = followed(r, 3, readAt({ inode: 2, end_offset: 4 }), rowsAt(3, 1, 2));
+  assert.equal(next.entries.length, MAX_ENTRIES);
+  assert.equal(next.hasMore, false);
+  // 旧ファイルの行がすべて捨てられたら、新しいファイルの位置から読める
+  const all = followed(next, 4, readAt({ inode: 2, end_offset: 3000 }), rowsAt(4, 2500, 2));
+  assert.equal(all.hasMore, true);
+  assert.equal(all.startOffset, 2504 - MAX_ENTRIES);
+});
+
+test("withNewer: 続きの位置を進め、先頭を捨てたら起点も進める", () => {
+  const w = { ...windowOf(0, MAX_ENTRIES), detached: true, hasMoreAfter: true, hasMore: false };
+  const end = MAX_ENTRIES + 300;
+  const got = withNewer(w, MAX_ENTRIES, end, readAt(), rowsAt(MAX_ENTRIES, 300));
+  assert.deepEqual([got.startOffset, got.hasMore, got.endOffset], [300, true, end]);
+  assert.equal(got.hasMoreAfter, true);
 });

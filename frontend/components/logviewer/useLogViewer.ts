@@ -5,21 +5,23 @@ import { ApiError, apiFetch } from "@/lib/api";
 import {
   AFTER_FILTERED_LINES,
   AROUND_LINES,
-  MAX_ENTRIES,
+  EMPTY_WINDOW,
   OLDER_LINES,
   PAGE_LINES,
-  appendEntries,
   classifyLogError,
-  firstOffset,
+  followed,
   isSameLine,
   levelsParam,
-  prependEntries,
+  rotated,
   toEntries,
+  withNewer,
+  withOlder,
   type LogEntry,
   type LogErrorKind,
   type LogLevel,
   type LogMark,
   type LogRead,
+  type LogWindow,
 } from "@/lib/logs";
 
 export type LogTarget = { appId: string; serviceId: string; source: number; name: string };
@@ -57,18 +59,11 @@ export function useLogViewer(
   announce: (message: string) => void,
   /** 表示中の行の前後を入れ替える直前に呼ぶ（読んでいた位置の保存用）。 */
   onBeforeShift: () => void,
+  /** 移動の確認後、読み込むまでの間に行が失われた。 */
+  onJumpLost: (mark: LogMark) => void,
 ) {
   const [view, setView] = useState<LogView>({ status: "idle" });
-  const [entries, setEntries] = useState<LogEntry[]>([]);
-  const [meta, setMeta] = useState({
-    startOffset: 0,
-    endOffset: 0,
-    size: 0,
-    hasMore: false, // 表示中の範囲より前がある
-    hasMoreAfter: false, // 表示中の範囲より後がある（末尾から離れている）
-    detached: false, // 末尾の読み込みから外れた。「最新へ移動」は末尾を読み直す
-    scanLimited: false,
-  });
+  const [win, setWin] = useState<LogWindow>(EMPTY_WINDOW);
   const [followErr, setFollowErr] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [loadingNewer, setLoadingNewer] = useState(false);
@@ -76,9 +71,7 @@ export function useLogViewer(
   const [placement, setPlacement] = useState<Placement>({ seq: 0, key: null });
   const [shiftTick, setShiftTick] = useState(0);
   const epoch = useRef(0);
-  const inode = useRef<number | null>(null);
   const busy = useRef(false);
-  const revision = useRef(0); // 表示範囲の末尾を削ったら増やす（追従の応答を捨てる）
   const anchor = useRef<{ mark: LogMark; sig: string } | null>(null);
 
   const q = filter.q;
@@ -101,7 +94,6 @@ export function useLogViewer(
   useEffect(() => {
     if (!target) return;
     const my = ++epoch.current;
-    inode.current = null;
     const sig = signature(target, q, levelsKey);
     if (anchor.current && anchor.current.sig !== sig) anchor.current = null;
     const jump = anchor.current?.mark;
@@ -112,8 +104,7 @@ export function useLogViewer(
     const read = (query: Record<string, string | number | undefined>) =>
       apiFetch<LogRead>("/api/logs/read", { query: { ...params(), ...query } });
     const load = async () => {
-      let lines: LogEntry[];
-      let next: typeof meta;
+      let next: LogWindow;
       let key: string | null = null;
       if (jump) {
         const [before, after] = await Promise.all([
@@ -128,16 +119,17 @@ export function useLogViewer(
         anchor.current = null;
         if (before.inode !== jump.inode || !isSameLine(jump, after)) {
           // 確認した後にファイルが変わった。別の行は見せず、末尾の表示に戻す
-          announce("この行は見つかりません");
+          onJumpLost(jump);
           setReload((r) => r + 1);
           return;
         }
-        inode.current = after.inode;
-        lines = toEntries(before.lines, my, before.inode).concat(
-          toEntries(after.lines, my, after.inode),
-        );
         key = `${my}:${jump.inode}:${jump.offset}`;
         next = {
+          ...EMPTY_WINDOW,
+          entries: toEntries(before.lines, my, before.inode).concat(
+            toEntries(after.lines, my, after.inode),
+          ),
+          inode: after.inode,
           startOffset: before.start_offset,
           endOffset: after.end_offset,
           size: after.size,
@@ -149,9 +141,10 @@ export function useLogViewer(
       } else {
         const r = await read({ lines: PAGE_LINES });
         if (my !== epoch.current) return;
-        inode.current = r.inode;
-        lines = toEntries(r.lines, my, r.inode);
         next = {
+          ...EMPTY_WINDOW,
+          entries: toEntries(r.lines, my, r.inode),
+          inode: r.inode,
           startOffset: r.start_offset,
           endOffset: r.end_offset,
           size: r.size,
@@ -161,8 +154,7 @@ export function useLogViewer(
           scanLimited: r.scan_limited,
         };
       }
-      setEntries(lines);
-      setMeta(next);
+      setWin(next);
       setView({ status: "ok" });
       setPlacement((p) => ({ seq: p.seq + 1, key }));
     };
@@ -171,7 +163,7 @@ export function useLogViewer(
       load().catch((e) => {
         if (my !== epoch.current) return;
         anchor.current = null;
-        setEntries([]);
+        setWin(EMPTY_WINDOW);
         setView({
           status: "error",
           kind: classifyLogError(e instanceof ApiError ? e.status : undefined),
@@ -191,48 +183,27 @@ export function useLogViewer(
   useEffect(() => {
     if (pollTick === lastTick.current) return;
     lastTick.current = pollTick;
-    if (!follow || view.status !== "ok" || meta.detached || !target || busy.current) return;
+    if (!follow || view.status !== "ok" || win.detached || !target || busy.current) return;
     const my = epoch.current;
-    const rev = revision.current;
+    const after = win.endOffset;
     busy.current = true;
     (async () => {
       try {
         const r = await apiFetch<LogRead>("/api/logs/read", {
-          query: { ...params(), after: meta.endOffset, inode: inode.current, lines: PAGE_LINES },
+          query: { ...params(), after, inode: win.inode, lines: PAGE_LINES },
         });
-        if (my !== epoch.current || rev !== revision.current) return;
+        if (my !== epoch.current) return;
         setFollowErr(false);
-        inode.current = r.inode;
         if (r.rotated) {
           const at = hms();
           const sep: LogEntry = { kind: "rotated", key: `${my}:rot:${Date.now()}`, at };
-          setEntries((cur) =>
-            appendEntries(cur, [sep, ...toEntries(r.lines, Date.now(), r.inode)]),
-          );
-          setMeta((m) => ({
-            ...m,
-            startOffset: r.start_offset,
-            endOffset: r.end_offset,
-            size: r.size,
-            hasMore: false, // 旧ファイルの内容は世代ファイルで見る
-            scanLimited: false,
-          }));
+          const added = toEntries(r.lines, Date.now(), r.inode);
+          setWin((w) => rotated(w, after, r, sep, added));
           announce(`ログがローテーションされました(${at})。新しいファイルから追従を続けます`);
           onRotated();
-        } else if (r.lines.length > 0 || r.end_offset !== meta.endOffset) {
-          const all = entries.concat(toEntries(r.lines, my, r.inode));
-          const trimmed = all.length > MAX_ENTRIES;
-          const next = appendEntries(entries, toEntries(r.lines, my, r.inode));
-          setEntries(next);
-          // 上限で先頭を捨てたら「さらに前」の起点も進める（間の行を飛ばさない）
-          const start = trimmed ? firstOffset(next) : null;
-          setMeta((m) => ({
-            ...m,
-            endOffset: r.end_offset,
-            size: r.size,
-            startOffset: start ?? m.startOffset,
-            hasMore: start !== null ? true : m.hasMore,
-          }));
+        } else if (r.lines.length > 0 || r.end_offset !== after) {
+          const added = toEntries(r.lines, my, r.inode);
+          setWin((w) => followed(w, after, r, added));
         }
       } catch {
         if (my === epoch.current) setFollowErr(true);
@@ -246,42 +217,31 @@ export function useLogViewer(
     view.status,
     target,
     params,
-    entries,
-    meta.endOffset,
-    meta.detached,
+    win.endOffset,
+    win.inode,
+    win.detached,
     onRotated,
     announce,
   ]);
 
   const loadOlder = useCallback(async () => {
-    if (!target || loadingOlder || loadingNewer || view.status !== "ok" || !meta.hasMore) return;
+    if (!target || loadingOlder || loadingNewer || view.status !== "ok" || !win.hasMore) return;
     const my = epoch.current;
+    const before = win.startOffset;
     setLoadingOlder(true);
     try {
       const r = await apiFetch<LogRead>("/api/logs/read", {
-        query: { ...params(), before: meta.startOffset, lines: OLDER_LINES },
+        query: { ...params(), before, lines: OLDER_LINES },
       });
       if (my !== epoch.current) return;
-      if (r.inode !== inode.current) {
+      if (r.inode !== win.inode) {
         announce("ログがローテーションされたため、前の行を読み込めません");
         onRotated();
         return;
       }
       const older = toEntries(r.lines, my, r.inode);
-      const next = prependEntries(entries, older);
-      const trimmed = next.droppedFrom !== null;
-      if (trimmed) revision.current++;
       onBeforeShift();
-      setEntries(next.entries);
-      setMeta((m) => ({
-        ...m,
-        startOffset: r.start_offset,
-        hasMore: r.has_more_before,
-        scanLimited: r.scan_limited,
-        endOffset: next.droppedFrom ?? m.endOffset,
-        hasMoreAfter: trimmed || m.hasMoreAfter,
-        detached: trimmed || m.detached,
-      }));
+      setWin((w) => withOlder(w, before, r, older));
       setShiftTick((t) => t + 1);
       announce(`${older.length} 行を前に読み込みました`);
     } catch {
@@ -294,8 +254,9 @@ export function useLogViewer(
     loadingOlder,
     loadingNewer,
     view.status,
-    entries,
-    meta,
+    win.hasMore,
+    win.startOffset,
+    win.inode,
     params,
     announce,
     onRotated,
@@ -303,12 +264,13 @@ export function useLogViewer(
   ]);
 
   const loadNewer = useCallback(async () => {
-    if (!target || loadingOlder || loadingNewer || view.status !== "ok" || !meta.hasMoreAfter)
+    if (!target || loadingOlder || loadingNewer || view.status !== "ok" || !win.hasMoreAfter)
       return;
     const my = epoch.current;
+    const after = win.endOffset;
     setLoadingNewer(true);
     try {
-      let from = meta.endOffset;
+      let from = after;
       let r: LogRead;
       let rounds = 0;
       do {
@@ -316,7 +278,7 @@ export function useLogViewer(
           query: {
             ...params(),
             after: from,
-            inode: inode.current,
+            inode: win.inode,
             lines: q || levelsKey ? AFTER_FILTERED_LINES : OLDER_LINES,
           },
         });
@@ -324,7 +286,7 @@ export function useLogViewer(
         if (r.rotated) {
           // 新しいファイルの末尾はつなげない（途中の行が抜けるため）
           announce("ログがローテーションされました。「最新へ移動」で新しいファイルを表示できます");
-          setMeta((m) => ({ ...m, hasMoreAfter: false }));
+          setWin((w) => ({ ...w, hasMoreAfter: false, stale: true }));
           onRotated();
           return;
         }
@@ -332,20 +294,8 @@ export function useLogViewer(
         from = r.end_offset;
       } while (r.lines.length === 0 && from < r.size && ++rounds < NEWER_ROUNDS);
       const added = toEntries(r.lines, my, r.inode);
-      const trimmed = entries.length + added.length > MAX_ENTRIES;
-      const next = appendEntries(entries, added);
-      const start = trimmed ? firstOffset(next) : null;
-      const more = r.end_offset < r.size && r.end_offset > meta.endOffset;
       onBeforeShift();
-      setEntries(next);
-      setMeta((m) => ({
-        ...m,
-        endOffset: from,
-        size: r.size,
-        hasMoreAfter: more,
-        startOffset: start ?? m.startOffset,
-        hasMore: start !== null ? true : m.hasMore,
-      }));
+      setWin((w) => withNewer(w, after, from, r, added));
       setShiftTick((t) => t + 1);
       announce(`${added.length} 行を後に読み込みました`);
     } catch {
@@ -358,8 +308,9 @@ export function useLogViewer(
     loadingOlder,
     loadingNewer,
     view.status,
-    entries,
-    meta,
+    win.hasMoreAfter,
+    win.endOffset,
+    win.inode,
     q,
     levelsKey,
     params,
@@ -385,12 +336,13 @@ export function useLogViewer(
 
   return {
     view: target ? view : ({ status: "idle" } as LogView),
-    entries: target ? entries : [],
-    size: meta.size,
-    hasMore: meta.hasMore,
-    hasMoreAfter: meta.hasMoreAfter,
-    detached: meta.detached,
-    scanLimited: meta.scanLimited,
+    entries: target ? win.entries : [],
+    size: win.size,
+    hasMore: win.hasMore,
+    hasMoreAfter: win.hasMoreAfter,
+    detached: win.detached,
+    stale: win.stale,
+    scanLimited: win.scanLimited,
     followErr,
     loadingOlder,
     loadingNewer,

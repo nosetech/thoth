@@ -152,6 +152,7 @@ export function LogsView() {
   const [flash, setFlash] = useState<string | null>(null);
   const viewer = useRef<HTMLDivElement>(null);
   const programmatic = useRef(false);
+  const latestFilter = useRef<{ q: string; levels: ReadonlySet<LogLevel> } | null>(null);
   const moving = useRef(0); // 移動の確認中に別の操作があれば、古い結果を捨てる
   const shiftAnchor = useRef<{ key: string; top: number } | null>(null);
 
@@ -205,6 +206,9 @@ export function LogsView() {
   const isCurrent = !!file?.is_current;
 
   const filter = useMemo(() => ({ q: q.trim(), levels }), [q, levels]);
+  useLayoutEffect(() => {
+    latestFilter.current = filter;
+  }, [filter]);
   const target = useMemo(
     () =>
       service && file && file.exists
@@ -232,7 +236,32 @@ export function LogsView() {
       }
     }
   }, []);
-  const v = useLogViewer(target, filter, follow, tick, loadTargets, announce, rememberPosition);
+  const showUnavailable = useCallback(
+    (key: string, kind: MarkNote["kind"]) => {
+      if (kind === "lost") setLost((cur) => new Set(cur).add(key));
+      setNote({ key, kind });
+      announce(
+        kind === "lost"
+          ? "この行は見つかりません"
+          : "この行は現在の絞り込みに一致しないため表示できません",
+      );
+    },
+    [announce],
+  );
+  const onJumpLost = useCallback(
+    (mark: LogMark) => showUnavailable(markKey(mark), "lost"),
+    [showUnavailable],
+  );
+  const v = useLogViewer(
+    target,
+    filter,
+    follow,
+    tick,
+    loadTargets,
+    announce,
+    rememberPosition,
+    onJumpLost,
+  );
   usePolling(follow && v.view.status === "ok" && !v.detached, () => setTick((t) => t + 1));
 
   // 対象を切り替えたら、現在ファイルは追従オン・世代ファイルはオフに戻す
@@ -371,15 +400,7 @@ export function LogsView() {
   const moveTo = async (mark: LogMark, clearFilter: boolean) => {
     const my = ++moving.current;
     const key = markKey(mark);
-    const fail = (kind: MarkNote["kind"]) => {
-      if (kind === "lost") setLost((cur) => new Set(cur).add(key));
-      setNote({ key, kind });
-      announce(
-        kind === "lost"
-          ? "この行は見つかりません"
-          : "この行は現在の絞り込みに一致しないため表示できません",
-      );
-    };
+    const fail = (kind: MarkNote["kind"]) => showUnavailable(key, kind);
     let found: LogFile | null;
     try {
       // ローテーション後は世代ファイルに移っているので、一覧を取り直して inode で探す
@@ -408,8 +429,10 @@ export function LogsView() {
       announce("行を確認できませんでした。もう一度お試しください");
       return;
     }
-    if (!clearFilter && !matchesFilter(mark, filter.q, filter.levels)) return fail("filtered");
-    const nextFilter = clearFilter ? { q: "", levels: new Set(LOG_LEVELS) } : filter;
+    // 確認している間に絞り込みが変わっていても、今の条件で移動する
+    const now = latestFilter.current ?? filter;
+    if (!clearFilter && !matchesFilter(mark, now.q, now.levels)) return fail("filtered");
+    const nextFilter = clearFilter ? { q: "", levels: new Set(LOG_LEVELS) } : now;
     if (clearFilter) {
       setQ("");
       setLevels(nextFilter.levels);
@@ -426,6 +449,13 @@ export function LogsView() {
     );
     announce(`${found.name} のチェックした行へ移動します`);
   };
+
+  // 絞り込みを変えて一致するようになったら、不一致の表示は消す
+  const noted = note ? marks.get(note.key) : undefined;
+  const shownNote =
+    note?.kind === "filtered" && noted && matchesFilter(noted, filter.q, filter.levels)
+      ? null
+      : note;
 
   const listed =
     service && file
@@ -579,7 +609,7 @@ export function LogsView() {
         files={service?.files ?? []}
         selected={file}
         lost={lost}
-        note={note}
+        note={shownNote}
         onMove={(m, clear) => void moveTo(m, clear)}
         onRemove={(m) => removeMarks([m])}
         onClear={() => {
@@ -588,20 +618,22 @@ export function LogsView() {
         }}
       />
 
-      {v.view.status === "ok" && (v.hasMore || v.hasMoreAfter) && (
+      {v.view.status === "ok" && (v.hasMore || v.hasMoreAfter || v.stale) && (
         <div className={`${NOTICE} mb-3`}>
           <Info size={18} aria-hidden="true" />
           <div className="min-w-0 flex-1">
             <strong>
-              {v.hasMoreAfter
+              {v.hasMoreAfter || v.stale
                 ? `途中の範囲の ${lineCount.toLocaleString()} 行を表示`
                 : `末尾 ${lineCount.toLocaleString()} 行のみ表示`}
               {file?.size != null && `(ファイルサイズ ${formatBytes(file.size)})`}
             </strong>
             <p className="text-foreground/70 text-xs">
-              {v.hasMoreAfter
-                ? "末尾から離れた途中の範囲を表示しています。新しい行は下の「さらに後を読み込む」か「最新へ移動」で表示します。"
-                : "大きいファイルは末尾の一部だけを読み込んでいます。"}
+              {v.stale
+                ? "読み込み中にログがローテーションされました。「最新へ移動」で新しいファイルを表示します。"
+                : v.hasMoreAfter
+                  ? "末尾から離れた途中の範囲を表示しています。新しい行は下の「さらに後を読み込む」か「最新へ移動」で表示します。"
+                  : "大きいファイルは末尾の一部だけを読み込んでいます。"}
             </p>
           </div>
           {v.hasMore && (
@@ -620,10 +652,11 @@ export function LogsView() {
         <div role="status" className={`${NOTICE} mb-3 border-amber-400/60 text-amber-300`}>
           <TriangleAlert size={18} aria-hidden="true" />
           <div>
-            <strong>絞り込みの対象はファイルの末尾の一部です</strong>
+            <strong>絞り込みの対象はファイルの一部です</strong>
             <p className="text-xs">
-              大きいファイルのため、検索・レベル絞り込みは末尾の約 16MB
-              だけを調べました。一致する行がこれより前にある可能性があります。
+              {v.detached
+                ? "大きいファイルのため、検索・レベル絞り込みは一度に約 16MB までしか調べません。一致する行がこれより前にある可能性があります。"
+                : "大きいファイルのため、検索・レベル絞り込みは末尾の約 16MB だけを調べました。一致する行がこれより前にある可能性があります。"}
             </p>
           </div>
         </div>
@@ -708,7 +741,7 @@ export function LogsView() {
               </Button>
             </div>
           )}
-          {(!atBottom || v.hasMoreAfter) && (
+          {(!atBottom || v.detached || v.stale) && (
             <div className={`absolute right-6 ${v.hasMoreAfter ? "bottom-20" : "bottom-6"}`}>
               <Button type="button" onClick={jumpLatest}>
                 <ChevronDown size={15} aria-hidden="true" />

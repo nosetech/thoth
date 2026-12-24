@@ -227,3 +227,125 @@ export function firstOffset(entries: LogEntry[]): number | null {
   const first = entries.find((e) => e.kind === "line");
   return first?.kind === "line" ? first.offset : null;
 }
+
+/**
+ * 画面に読み込んでいる範囲。行とオフセットは必ず一緒に更新する（非同期の応答が重なっても、
+ * 行が欠けたり重複したりしないように、各遷移は最新の状態から次の状態を作る）。
+ */
+export type LogWindow = {
+  entries: LogEntry[];
+  startOffset: number;
+  endOffset: number;
+  inode: number | null;
+  size: number;
+  /** 表示中の範囲より前がある。 */
+  hasMore: boolean;
+  /** 表示中の範囲より後がある（末尾から離れている）。 */
+  hasMoreAfter: boolean;
+  /** 末尾の読み込みから外れた。「最新へ移動」は末尾を読み直す。 */
+  detached: boolean;
+  /** 読み進め中にローテーションされ、この範囲の続きを読めない。 */
+  stale: boolean;
+  scanLimited: boolean;
+};
+
+export const EMPTY_WINDOW: LogWindow = {
+  entries: [],
+  startOffset: 0,
+  endOffset: 0,
+  inode: null,
+  size: 0,
+  hasMore: false,
+  hasMoreAfter: false,
+  detached: false,
+  stale: false,
+  scanLimited: false,
+};
+
+/**
+ * 末尾に足して先頭を捨てた後の「さらに前」の起点。ローテーション前の行が残っている間は、
+ * そのオフセットは現在のファイルのものではないので読めない。
+ */
+function trimmedStart(
+  w: LogWindow,
+  entries: LogEntry[],
+): Pick<LogWindow, "startOffset" | "hasMore"> {
+  if (entries.some((e) => e.kind === "rotated"))
+    return { startOffset: w.startOffset, hasMore: false };
+  const first = firstOffset(entries);
+  return first === null
+    ? { startOffset: w.startOffset, hasMore: w.hasMore }
+    : { startOffset: first, hasMore: true };
+}
+
+function appended(w: LogWindow, added: LogEntry[]): LogWindow {
+  const entries = appendEntries(w.entries, added);
+  const trimmed = w.entries.length + added.length > MAX_ENTRIES;
+  return { ...w, entries, ...(trimmed ? trimmedStart(w, entries) : {}) };
+}
+
+/** 追従の応答を反映する。要求した後で範囲の末尾が変わっていたら捨てる。 */
+export function followed(w: LogWindow, after: number, read: LogRead, added: LogEntry[]): LogWindow {
+  if (w.detached || w.endOffset !== after) return w;
+  return { ...appended(w, added), endOffset: read.end_offset, size: read.size, inode: read.inode };
+}
+
+/** 追従でローテーションを検知した。区切りを挟んで新しいファイルを続ける。 */
+export function rotated(
+  w: LogWindow,
+  after: number,
+  read: LogRead,
+  separator: LogEntry,
+  added: LogEntry[],
+): LogWindow {
+  if (w.detached || w.endOffset !== after) return w;
+  return {
+    ...w,
+    entries: appendEntries(w.entries, [separator, ...added]),
+    startOffset: read.start_offset,
+    endOffset: read.end_offset,
+    size: read.size,
+    inode: read.inode,
+    hasMore: false, // 旧ファイルの内容は世代ファイルで見る
+    scanLimited: false,
+  };
+}
+
+/** 「さらに前」の応答を反映する。要求した後で範囲の先頭が変わっていたら捨てる。 */
+export function withOlder(
+  w: LogWindow,
+  before: number,
+  read: LogRead,
+  older: LogEntry[],
+): LogWindow {
+  if (w.startOffset !== before || w.inode !== read.inode || !w.hasMore) return w;
+  const { entries, droppedFrom } = prependEntries(w.entries, older);
+  const trimmed = droppedFrom !== null;
+  return {
+    ...w,
+    entries,
+    startOffset: read.start_offset,
+    hasMore: read.has_more_before,
+    scanLimited: read.scan_limited,
+    endOffset: droppedFrom ?? w.endOffset,
+    hasMoreAfter: trimmed || w.hasMoreAfter,
+    detached: trimmed || w.detached,
+  };
+}
+
+/** 「さらに後」の応答を反映する。`end` は読み進めた位置。 */
+export function withNewer(
+  w: LogWindow,
+  after: number,
+  end: number,
+  read: LogRead,
+  added: LogEntry[],
+): LogWindow {
+  if (w.endOffset !== after) return w;
+  return {
+    ...appended(w, added),
+    endOffset: end,
+    size: read.size,
+    hasMoreAfter: end < read.size && end > after,
+  };
+}
