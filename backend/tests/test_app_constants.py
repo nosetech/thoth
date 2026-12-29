@@ -158,12 +158,13 @@ def test_env_key_conflict_with_default_modes(tmp_path):
         ("8000", "valid integer"),
         ("${NUM}${NUM}", "valid integer"),
         ("${BIG}", "less than or equal to 65535"),
+        ("${NEG}", "greater than or equal to 1"),
     ],
 )
 def test_invalid_port(tmp_path, port, message):
     app = app_def(
         tmp_path,
-        constants={"TEXT": "abc", "NUM": 80, "BIG": 70000},
+        constants={"TEXT": "abc", "NUM": 80, "BIG": 70000, "NEG": -1},
         services=[service(port=port)],
     )
     errs = errors(tmp_path, app)
@@ -239,3 +240,39 @@ def test_definitions_without_constants_are_unchanged(tmp_path):
     assert loaded.constants == {}
     assert loaded.services[0].env == {"A": "${B}", "B": "1"}
     assert loaded.services[0].port == 8000
+
+
+def test_non_mapping_constants_reports_only_constants(tmp_path):
+    errs = errors(tmp_path, app_def(tmp_path, constants=["P"], services=[service(port="${P}")]))
+    assert len(errs) == 1
+    assert "apps[0].constants" in errs[0]
+
+
+def test_healthcheck_url_typo_is_hinted(tmp_path):
+    hc = {"type": "http", "url": "http://127.0.0.1:${BACKEND_PROT}/"}
+    errs = errors(tmp_path, app_def(tmp_path, services=[service(healthcheck=hc)]))
+    assert "展開されていない" in errs[0]
+
+
+def test_expanded_url_is_validated(tmp_path):
+    app = app_def(
+        tmp_path,
+        constants={"BIG": 70000},
+        services=[service(url="http://127.0.0.1:${BIG}/")],
+    )
+    assert "url のポート番号が不正です" in errors(tmp_path, app)[0]
+
+
+def test_app_constants_take_precedence_over_config_constants(tmp_path):
+    app = load(tmp_path, app_def(tmp_path, env={"API": "${HOST}"}))
+    child, _ = build_env(app, app.services[0], "local", thoth_env={}, constants={"HOST": "other"})
+    assert child["API"] == "127.0.0.1"
+
+
+def test_failed_reload_keeps_previous_definition(tmp_path):
+    path = write(tmp_path / "apps.yaml", app_def(tmp_path))
+    holder = RegistryHolder(path)
+    write(path, app_def(tmp_path, constants={}))
+    with pytest.raises(AppsConfigError):
+        holder.reload()
+    assert holder.registry.apps[0].services[0].port == 8000

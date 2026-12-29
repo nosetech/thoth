@@ -23,7 +23,7 @@ from thoth.apps.schema import (
 # 組み込みアプリ（thoth 自身の監視 #72）の id。apps.yaml では使えない
 RESERVED_APP_IDS = frozenset({"thoth"})
 _CONSTANT_REF_RE = re.compile(rf"\$\{{({CONSTANT_NAME_PATTERN})\}}")
-_PORT_VALUE_RE = re.compile(r"[0-9]{1,10}")
+_PORT_VALUE_RE = re.compile(r"-?[0-9]{1,10}")  # 範囲はスキーマが検証する
 
 
 class AppsConfigError(Exception):
@@ -69,7 +69,7 @@ def _substitute_env(value: Any, constants: Mapping[str, str]) -> Any:
 
 
 def _expand_service(
-    svc: Any, constants: Mapping[str, str], declared: Mapping[Any, Any], where: str
+    svc: Any, constants: Mapping[str, str], declared: Any, where: str
 ) -> tuple[Any, dict[str, str | None]]:
     """サービス定義を展開する。2 つ目は ``port`` のエラー（位置 → 理由。None は報告済み）。"""
     if not isinstance(svc, dict):
@@ -95,7 +95,9 @@ def _expand_service(
         name, loc = m[1], f"{where}.port"
         if name not in constants:
             # 定義はあるが値などが不正な場合は、constants 側のエラーだけを出す
-            errs[loc] = None if name in declared else f"定数 {port} が constants にありません"
+            # constants がマッピングでない場合も同じく、派生したエラーは出さない
+            broken = not isinstance(declared, dict) or name in declared
+            errs[loc] = None if broken else f"定数 {port} が constants にありません"
         elif _PORT_VALUE_RE.fullmatch(constants[name]):
             out["port"] = int(constants[name])
         else:
@@ -120,9 +122,8 @@ def _expand_constants(raw: Any) -> tuple[Any, dict[str, str | None]]:
         if not isinstance(app, dict):
             apps.append(app)
             continue
-        declared = app.get("constants")
-        declared = declared if isinstance(declared, dict) else {}
-        constants = _usable_constants(declared)
+        declared = app.get("constants", {})
+        constants = _usable_constants(declared if isinstance(declared, dict) else {})
         out = dict(app)
         if "env" in out:
             out["env"] = _substitute_env(out["env"], constants)

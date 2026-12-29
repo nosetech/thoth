@@ -91,9 +91,11 @@ class Healthcheck(_Strict):
             if not self.url:
                 raise ValueError("type が http の場合は url が必須です")
             if not _URL_HOST_RE.match(self.url):
-                raise ValueError(
-                    "url のホストは 127.0.0.1 / localhost / ${LAN_IP} / ${TAILSCALE_IP} のみ"
-                )
+                message = "url のホストは 127.0.0.1 / localhost / ${LAN_IP} / ${TAILSCALE_IP} のみ"
+                rest = self.url.replace("${LAN_IP}", "").replace("${TAILSCALE_IP}", "")
+                if "${" in rest:  # 定数名の打ち間違いはホストの制限では分からないので添える
+                    message += "（展開されていない ${...} があります。constants の名前を確認）"
+                raise ValueError(message)
         elif self.url is not None:
             raise ValueError("url は type が http の場合のみ指定できます")
         if self.type == "command":
