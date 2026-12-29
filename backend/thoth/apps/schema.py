@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -17,9 +17,28 @@ _URL_HOST_RE = re.compile(
 # GitHub の owner/name（#71）。owner は英数字とハイフン、name は英数字と . _ -
 REPOSITORY_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$"
 _REPOSITORY_RE = re.compile(REPOSITORY_PATTERN)
+CONSTANT_NAME_PATTERN = r"[A-Za-z_][A-Za-z0-9_]*"
+_CONSTANT_NAME_RE = re.compile(CONSTANT_NAME_PATTERN)
 
 Port = Annotated[int, Field(ge=1, le=65535, strict=True)]
 Argv = Annotated[list[str], Field(min_length=1)]
+
+
+def constant_problem(name: Any, value: Any) -> str | None:
+    """アプリの constants（#104）の 1 件として使えない理由。使えるなら None。"""
+    from thoth.process.env import ALLOWED_THOTH_VARS, SECRET_THOTH_VARS
+
+    if not isinstance(name, str) or not _CONSTANT_NAME_RE.fullmatch(name):
+        return f"constants の名前 {name!r} は {CONSTANT_NAME_PATTERN} で指定してください"
+    if name in ALLOWED_THOTH_VARS:
+        return f"constants.{name} は定義できません（IP は config.yaml か環境変数で指定します）"
+    if name in SECRET_THOTH_VARS:
+        return f"constants.{name} は秘密情報のため定義できません"
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return f"constants.{name} は文字列か整数で指定してください"
+    if isinstance(value, str) and "${" in value:
+        return f"constants.{name} の値に ${{ は使えません（定数から定数は参照できません）"
+    return None
 
 
 def web_url_problem(url: str) -> str | None:
@@ -235,12 +254,24 @@ class App(_Strict):
     name: str = Field(min_length=1)
     description: str | None = None
     workdir: str = Field(min_length=1)
+    # このアプリの定義内の ``${NAME}`` に、読み込み時に展開する定数（#104。loader.py）
+    constants: dict[str, str | int] = {}
     env: dict[str, str] = {}
     modes: dict[Literal["local", "lan", "vpn"], Mode] = {"local": Mode()}
     services: list[Service] = Field(min_length=1)
     log_format: LogFormat | None = None
     error_rules: list[ErrorRule] | None = None  # 省略時は既定ルール、[] で検知しない
     repository: str | None = None  # GitHub の owner/name（AI 分析から改善 issue を作る宛先 #71）
+
+    @field_validator("constants", mode="before")
+    @classmethod
+    def _constants(cls, v: Any) -> Any:
+        if not isinstance(v, dict):
+            raise ValueError("constants は 名前: 値 のマッピングで指定してください")
+        problems = [p for k, x in v.items() if (p := constant_problem(k, x))]
+        if problems:
+            raise ValueError(" / ".join(problems))
+        return v
 
     @field_validator("repository")
     @classmethod

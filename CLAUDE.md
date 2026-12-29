@@ -12,6 +12,7 @@ thoth: ローカルPCのWebアプリを管理・監視するアプリ。設計�
 - 日時は UTC 保存（`UtcDateTime`）。マイグレーションは `0001_*.py` の連番で、`test_migration_matches_models` で乖離を検出する。
 - ブランチ・PR・コミット規約は `CONTRIBUTING.md`。
 - アプリ定義は `config/apps.yaml`（＋同階層 `apps.d/*.yaml`、`config.yaml` の `apps.path` で変更可。明示したパスが無ければエラー）。`GET /api/apps`、`POST /api/config/reload`（変更系は Origin/Referer と `X-Thoth-Request: 1` が必須）。
+- アプリごとの定数（#104）: `apps.yaml` のアプリの `constants` は読み込み・再読み込み時に `port` / `url` / `healthcheck` / `start` / `stop` / `env` の `${NAME}` へ展開する（それ以外の `${...}` は実行時展開のまま）。秘密情報を書かない。詳細は `docs/architecture.md`「アプリごとの定数（#104）」。
 - プロセス制御（#5）: `POST /api/apps/{id}[/services/{id}]/(start|stop|restart)`（Origin/Referer と `X-Thoth-Request: 1` 必須）。実行は argv・`shell=False`・`start_new_session` で、`pkill` / ポート検索での kill はしない。動作確認は検証用ポートの thoth で行い、起動・停止を試すアプリは許可されたものだけにする。詳細は `docs/architecture.md`「プロセス制御（#5）」。
 - アクセスリンク（#97）: process サービスの任意項目 `url`（`http` / `https` のみ、ユーザー情報は不可）。`${VAR}` は選択中モードの定義済み `env` から展開し、status API の `url`（展開不可は `null`）で返す。`url` から秘密情報の env を参照しない。詳細は `docs/architecture.md`「アクセスリンク（#97）」。
 - 共通定数・既定 modes（#92）: `config.yaml` の `constants`（`${NAME}` の展開元。優先順位は アプリの `env` ＞ `constants` ＞ thoth の環境変数。`LAN_IP` / `TAILSCALE_IP` の検証・排他は従来どおり）と `modes`（アプリが省略したときの既定）。CSRF の許可オリジンも同じ解決を使う。詳細は `docs/architecture.md`「モードの選択と IP の渡し方（#6）」。

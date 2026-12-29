@@ -36,10 +36,34 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `id` | str | ○ | 一意。`^[a-z][a-z0-9-]{0,31}$` |
 | `name` | str | ○ | 表示名 |
 | `description` | str | | 説明 |
+| `constants` | map[str, str\|int] | | このアプリの定義内で `${NAME}` として参照する定数。「アプリごとの定数（#104）」参照 |
 | `workdir` | path | ○ | アプリのルート。サービスの既定作業ディレクトリ（絶対パス、`~` 展開可） |
 | `env` | map[str,str] | | アプリ共通の環境変数 |
 | `modes` | map | | 起動モード定義（後述）。省略時は `config.yaml` の `modes`（既定は `local` のみ） |
 | `services` | list[Service] | ○ | 1 件以上。`id` はアプリ内で一意 |
+
+### アプリごとの定数（#104）
+同じポート番号などを 1 か所に書くための、アプリの任意項目 `constants`（名前は `[A-Za-z_][A-Za-z0-9_]*`、値は文字列か整数）。
+
+```yaml
+constants: { BACKEND_PORT: 8000 }
+services:
+  - id: backend
+    kind: process
+    start: [./scripts/backend_start.sh]
+    env: { PORT: "${BACKEND_PORT}" }
+    port: "${BACKEND_PORT}"
+    healthcheck: { type: http, url: "http://127.0.0.1:${BACKEND_PORT}/api/health" }
+```
+
+- **読み込み・再読み込み時に展開する**（`apps/loader.py`）。展開後の値を通常の検証（ポートの範囲・重複、`healthcheck.url` のホスト制限、`url` の形式）にかける。
+- 展開する項目: `port`、`url`、`healthcheck.url`、`healthcheck.command`、`start`、`stop`、`env`（アプリ・サービス・モード。アプリが `modes` を省略したときの `config.yaml` の `modes` を含む）。`log_paths` / `pid_file` / `pid_match` / `workdir` は展開しない。
+- `port` は `"${NAME}"` の形だけを受け付け、値が整数（または数字だけの文字列）なら整数にする。定数でない `"8000"` のような文字列はエラー。
+- 置き換えるのはそのアプリの `constants` にある名前だけ。それ以外の `${...}`（`${LAN_IP}`、`env` のキーなど）は残り、従来どおり実行時に展開する。
+- 読み込みエラーになるもの: 名前が `LAN_IP` / `TAILSCALE_IP` / thoth の秘密情報の名前、同じアプリの `env` のキーとの重複、値に `${` を含む（定数から定数は参照できない）、`port` が未定義の定数を参照、または値が整数でない。
+- `config.yaml` の `constants` に同じ名前があれば、アプリの `constants` を優先する（上記の展開する項目の中で）。`config.yaml` の `constants` は `port` などの読み込み時の展開には使わない。
+- 定数は子プロセスの環境変数に自動では渡さない（渡すときは `env` に書く）。
+- **展開後の値は API 応答に含まれうる。秘密情報を `constants` に書かないこと。**
 
 ### Service（共通）
 | キー | 型 | 必須 | 説明 |
@@ -59,7 +83,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `stop` | list[str] | | 停止コマンド。省略時は**プロセスグループ**に SIGTERM → `stop_timeout` 後 SIGKILL（`npm run start` など子プロセスを残さないため、thoth は `start_new_session` で起動し、グループ ID を保持する） |
 | `stop_timeout` | int(秒) | | 既定 10 |
 | `start_timeout` | int(秒) | | 既定 30。`pid_file` 指定時に起動コマンドの終了を待つ上限（`npm ci` / ビルドを行う起動スクリプトなどは長めにする） |
-| `port` | int | | 待ち受けポート（死活判定・競合検知に使用） |
+| `port` | int | | 待ち受けポート（死活判定・競合検知に使用）。定数は `"${NAME}"` の形で指定できる（#104） |
 | `pid_file` | path | | あれば PID の正とする。無ければ thoth が起動したプロセスの PID を DB に保持 |
 | `pid_match` | str | | `pid_file` 指定時のみ。PID ファイルの PID を thoth が初めて見るとき、コマンドラインにこの文字列を含まなければ別プロセスとみなす（古い PID ファイル対策） |
 | `healthcheck` | Healthcheck | | 省略時は `port` があれば `tcp`、無ければ PID 生存のみ |
