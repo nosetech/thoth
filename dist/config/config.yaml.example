@@ -35,11 +35,19 @@ notify:                       # Slack 通知。Webhook URL は .env の THOTH_SL
   auto_restart: true          # 自動再起動の上限到達を通知する
   cooldown: 600               # 同じ対象を再通知しない秒数（その間の件数は明けた後にまとめて通知）
   include_line: true          # エラー検知の通知にログ行（先頭 200 文字）を含める
+  temperature: true           # PC の温度の閾値超過と回復を通知する
 
 resources:                    # CPU・メモリ収集（プロセスツリー単位）
   interval: 30                # 収集間隔（秒）。5 以上
   retention_days: 7           # 収集結果の保持期間（日）。これを過ぎたものは削除
   raw_retention_hours: 24     # 収集間隔ごとの生データの保持期間（時間）。これを過ぎたものは 5 分平均に間引く
+
+temperature:                  # PC の CPU・GPU 温度の収集（Apple Silicon。brew install macmon が必要。無くても起動する）
+  enabled: true
+  # interval: 30              # 収集間隔（秒）。省略時は resources.interval。5 以上
+  command: macmon             # 実行するコマンド（名前か絶対パス。PATH に無ければ /opt/homebrew/bin 等も探す）
+  warn_celsius: 85            # 注意の閾値（℃）
+  critical_celsius: 95        # 危険の閾値（℃）。warn_celsius 以上
 
 ai:                           # AI ログ分析（claude -p をワンショット実行）
   command: claude             # 実行するコマンド（PATH 上の名前か絶対パス）

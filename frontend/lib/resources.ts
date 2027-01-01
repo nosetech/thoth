@@ -188,10 +188,10 @@ export const GAP_FACTOR = 2.5;
 export type ChartPoint = { x: number; y: number | null };
 
 /** 点を x（ミリ秒）順に並べ、間隔が resolution の GAP_FACTOR 倍を超える所に null を挟む。 */
-export function withGaps(
-  points: SeriesPoint[],
+export function withGaps<P extends { at: string }>(
+  points: P[],
   resolutionSec: number,
-  pick: (p: SeriesPoint) => number | null,
+  pick: (p: P) => number | null,
 ): ChartPoint[] {
   const out: ChartPoint[] = [];
   let prev: number | null = null;
@@ -220,7 +220,7 @@ export const PERIOD_MS: Record<Period, number> = {
  * 点が 1 つも無ければ空（画面側の「記録がありません」で扱う）。
  */
 export function gapRanges(
-  points: SeriesPoint[],
+  points: { at: string }[],
   resolutionSec: number,
   sinceMs: number,
   untilMs: number,

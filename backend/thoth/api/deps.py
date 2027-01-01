@@ -17,6 +17,7 @@ from thoth.db.session import create_db_engine
 from thoth.notify import slack
 from thoth.process.manager import ProcessManager
 from thoth.resources.collector import ResourceCollector
+from thoth.resources.temperature import MacmonSensor, TemperatureMonitor
 from thoth.selfmon.builtin import build_builtin_app, builtin_pid
 
 
@@ -60,6 +61,19 @@ def get_resource_collector() -> ResourceCollector:
         cfg.resources.retention_days,
         cfg.resources.raw_retention_hours,
         builtin_pid=lambda service_id: builtin_pid(cfg, service_id),
+    )
+
+
+@lru_cache
+def get_temperature_monitor() -> TemperatureMonitor:
+    cfg = get_config()
+    return TemperatureMonitor(
+        get_engine(),
+        MacmonSensor(cfg.temperature.command),
+        enabled=cfg.temperature.enabled,
+        interval=cfg.temperature.interval or cfg.resources.interval,
+        retention_days=cfg.resources.retention_days,
+        raw_retention_hours=cfg.resources.raw_retention_hours,
     )
 
 

@@ -20,6 +20,7 @@ import {
 import { AppName, Badge, Meter } from "@/components/apps/parts";
 import { PageHeading } from "@/components/PageHeading";
 import { GraphPanel } from "@/components/resources/GraphPanel";
+import { TemperatureSection } from "@/components/resources/TemperatureSection";
 import { usePolling } from "@/components/shell/usePolling";
 import { EmptyState, ErrorState } from "@/components/states";
 import { Button } from "@/components/ui/button";
@@ -281,6 +282,17 @@ function Skeleton() {
 }
 
 export function ResourcesView() {
+  // 温度（#95）はホスト単位。サービスの CPU・メモリの状態に関係なく表示する
+  return (
+    <>
+      <PageHeading title="RESOURCES" description="PC 本体の温度と、サービスごとの CPU・メモリ" />
+      <TemperatureSection />
+      <ServiceResources />
+    </>
+  );
+}
+
+function ServiceResources() {
   const [data, setData] = useState<Resources | null>(null);
   const [loadErr, setLoadErr] = useState(false);
   const [sort, setSort] = useState<SortKey>("app");
@@ -337,12 +349,6 @@ export function ResourcesView() {
   // 取得に失敗しても定期取得は続ける（backend の再起動などから自動で回復する）
   usePolling(data !== null || loadErr, () => void load());
 
-  const head = (
-    <PageHeading
-      title="RESOURCES"
-      description="サービスごとの CPU・メモリの現在値(最新の収集値)です。"
-    />
-  );
   const liveRegion = (
     <div className="sr-only" aria-live="polite" aria-atomic="true">
       {live}
@@ -352,7 +358,6 @@ export function ResourcesView() {
   if (loadErr && data === null) {
     return (
       <>
-        {head}
         {liveRegion}
         <ErrorState
           title="リソースの値を取得できません"
@@ -363,22 +368,14 @@ export function ResourcesView() {
     );
   }
   if (data === null) {
-    return (
-      <>
-        {head}
-        <Skeleton />
-      </>
-    );
+    return <Skeleton />;
   }
   if (data.services.length === 0) {
     return (
-      <>
-        {head}
-        <EmptyState
-          title="監視対象がありません"
-          description="プロセスとして起動するサービス(process サービス)がないため、CPU・メモリは収集していません。定期ジョブは対象外です。"
-        />
-      </>
+      <EmptyState
+        title="監視対象がありません"
+        description="プロセスとして起動するサービス(process サービス)がないため、CPU・メモリは収集していません。定期ジョブは対象外です。"
+      />
     );
   }
 
@@ -397,7 +394,6 @@ export function ResourcesView() {
 
   return (
     <>
-      {head}
       {liveRegion}
       {loadErr && (
         <div
