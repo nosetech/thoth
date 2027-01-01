@@ -375,7 +375,7 @@ function Graph({ announce }: { announce: (m: string) => void }) {
       ) : isEmptySeries(shown) ? (
         <EmptyState
           title="この期間の記録がありません"
-          description={`${label}の間、温度は記録されていません(thoth が停止していたか、収集を始めたばかりです)。`}
+          description={`${label}の間、温度は記録されていません(thoth の停止中、温度を取得できない、または収集を始めたばかりです)。`}
         />
       ) : (
         <>

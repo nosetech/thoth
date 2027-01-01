@@ -646,7 +646,7 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 保持と間引きは CPU・メモリと同じ（`resources.raw_retention_hours` を過ぎた生データは 5 分の平均・最大・最小に置き換え、`resources.retention_days` を過ぎたら削除）。テーブルは `host_temperature_sample` / `host_temperature_rollup`。
 
 ## API（読み取りのみ）
-- `GET /api/temperature`: `status`（`ok` / `pending` / `unavailable` / `disabled`）、`hint`（取得できない理由と対処）、`sensor`、`interval`、閾値、`sampled_at`、`sensors`（`cpu` / `gpu` の `celsius` と `state`: `ok` / `warn` / `critical` / `unavailable`）。
+- `GET /api/temperature`: `status`（`ok` / `pending` / `unavailable` / `disabled`）、`hint`（取得できない理由と対処）、`sensor`、`interval`、閾値、`sampled_at`、`sensors`（`cpu` / `gpu` の `celsius` と `state`: `ok` / `warn` / `critical` / `unavailable`）、`has_history`（保存済みの値があるか）、`reason`（取得できない理由の区分）。
 - `GET /api/temperature/series?range=1h|6h|24h|7d`: センサーごとの `points`（`at` / `avg` / `min` / `max`）と `stats`。粒度は CPU・メモリと同じ。
 
 ## 通知の条件

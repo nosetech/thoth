@@ -131,6 +131,7 @@ class Notifier:
         self._started_at = datetime.now(UTC)
         self._temp_level: dict[str, str] = {}
         self._temp_value: dict[str, float] = {}
+        self._temp_fresh: set[str] = set()  # 今回の収集で新しい値があるセンサー
         self._temp_alerted: set[str] = set()  # 超過を通知済みのセンサー（回復を通知する）
         self._failing = False
         self._task: asyncio.Task | None = None
@@ -282,7 +283,9 @@ class Notifier:
         for sensor in SENSORS:
             celsius = self._latest_temperature(sensor)
             if celsius is None:
+                self._temp_fresh.discard(sensor)
                 continue
+            self._temp_fresh.add(sensor)
             prev = self._temp_level.get(sensor)
             level = self._next_level(prev, celsius)
             self._temp_level[sensor] = level
@@ -312,15 +315,23 @@ class Notifier:
 
     def _temperature_summary(self, sensor: str, level: str, count: int, label: str) -> str:
         """抑制した超過のまとめ。今の温度と、回復したかどうかを添える。"""
-        recovered = self._temp_level.get(sensor, "ok") == "ok"
-        if not recovered:  # 超過が続いていればここが通知になるので、回復も伝える
+        current_level = self._temp_level.get(sensor, "ok")
+        if current_level != "ok":  # 超過が続いていればここが通知になるので、回復も伝える
             self._temp_alerted.add(sensor)
         limit = getattr(self._temp, f"{level}_celsius")
-        state = "現在は回復" if recovered else "現在も超過"
-        return (
-            f"{label}: 前回の通知後に {count} 回（通知を抑制していました。{state}: "
-            f"{self._temp_value[sensor]:.1f}℃、閾値 {limit:g}℃）"
-        )
+        if sensor not in self._temp_fresh:
+            state = "現在値は不明"
+        else:
+            celsius = self._temp_value[sensor]
+            if celsius >= limit:
+                word = "現在も超過"
+            elif current_level == "ok":
+                word = "現在は回復"
+            else:
+                word = "現在は閾値未満に低下"
+            state = f"{word}: {celsius:.1f}℃"
+        note = f"通知を抑制していました。{state}、閾値 {limit:g}℃"
+        return f"{label}: 前回の通知後に {count} 回（{note}）"
 
     # --- 送信 ---
 

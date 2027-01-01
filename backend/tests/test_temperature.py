@@ -195,7 +195,10 @@ def test_disabled_monitor_still_purges_and_stops(engine):
 
     async def run():
         m.start()
-        await asyncio.sleep(0.2)
+        for _ in range(500):
+            if not rows(engine):
+                break
+            await asyncio.sleep(0.01)
         await m.stop()
 
     asyncio.run(run())
@@ -326,6 +329,27 @@ def test_notify_recovery_after_suppressed_exceedance_is_summarized(engine):
     msg = step(engine, n, 81)[0]
     assert "現在も超過" in msg and "81.0℃" in msg and "閾値 80℃" in msg
     assert "回復" in step(engine, n, 60)[0]
+
+
+def test_notify_summary_after_level_drop_and_stale(engine):
+    clock = Clock()
+    n = make_notifier(engine, clock=clock)
+    step(engine, n, 60)
+    step(engine, n, 92)
+    step(engine, n, 85)
+    assert step(engine, n, 92) == []
+    clock.t += 601
+    msg = step(engine, n, 85)[0]
+    assert "閾値未満に低下: 85.0℃" in msg and "超過: " not in msg
+
+    step(engine, n, 92)  # 抑制期間明けの通知
+    step(engine, n, 85)
+    assert step(engine, n, 92) == []
+    with Session(engine) as s:
+        s.execute(delete(HostTemperatureSample))
+        s.commit()
+    clock.t += 601
+    assert "現在値は不明" in n.collect()[0]
 
 
 def test_notify_not_at_startup_and_can_be_disabled(engine):
