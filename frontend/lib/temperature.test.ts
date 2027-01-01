@@ -20,6 +20,7 @@ const now = (cpu: number, state: "ok" | "warn"): Temperature => ({
   warn_celsius: 85,
   critical_celsius: 95,
   sampled_at: null,
+  has_history: false,
   sensors: [{ id: "cpu", celsius: cpu, state }],
 });
 

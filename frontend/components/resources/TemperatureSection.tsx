@@ -201,7 +201,8 @@ function buildConfig(s: TempSeries): ChartConfiguration<"line", { x: number; y: 
       interaction: { mode: "nearest", axis: "x", intersect: false },
       plugins: {
         thothGaps: { ranges: gapRanges(timeline(s), s.resolution_seconds, sinceMs, untilMs) },
-        legend: { display: true, labels: { color: text, boxHeight: 0 } },
+        // 5 秒ごとの追従で表示状態が戻るので、凡例のクリックでの非表示は使わない
+        legend: { display: true, onClick: () => {}, labels: { color: text, boxHeight: 0 } },
         tooltip: {
           filter: (item) => !(item.dataset as { isRef?: boolean }).isRef && item.raw !== null,
           callbacks: {
@@ -245,7 +246,10 @@ function maxAt(s: TempSeries, id: SensorId): string {
   const top = points.reduce((a, b) => (b.max > a.max ? b : a));
   const d = new Date(top.at);
   const time = d.toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit", hour12: false });
-  return s.range === "7d" ? `${d.getMonth() + 1}/${d.getDate()} ${time}` : time;
+  // 24 時間・7 日は日をまたぐので日付も出す
+  return s.range === "24h" || s.range === "7d"
+    ? `${d.getMonth() + 1}/${d.getDate()} ${time}`
+    : time;
 }
 
 const levelClass = (s: TempSeries, v: number | null) =>
@@ -559,7 +563,8 @@ export function TemperatureSection() {
               収集待ちです
             </p>
           )}
-          {data.status === "ok" && <Graph announce={announce} />}
+          {/* 一時的に取得できなくても履歴は見られるよう、記録があればグラフを出し続ける */}
+          {(data.status === "ok" || data.has_history) && <Graph announce={announce} />}
         </>
       )}
     </section>

@@ -10,7 +10,7 @@ from sqlalchemy import Engine
 from thoth.api.deps import get_config, get_engine, get_temperature_monitor
 from thoth.config import Config
 from thoth.resources.temperature import SENSORS, TemperatureMonitor, level_of
-from thoth.resources.temperature_store import build_temperature_series
+from thoth.resources.temperature_store import build_temperature_series, has_temperature_history
 
 router = APIRouter(prefix="/api/temperature", tags=["temperature"])
 
@@ -45,6 +45,7 @@ class TemperatureOut(BaseModel):
     critical_celsius: float
     sampled_at: datetime | None = None
     sensors: list[SensorOut]
+    has_history: bool  # 保存済みの値があるか（今は取得できなくてもグラフを出すため）
 
 
 class PointOut(BaseModel):
@@ -79,7 +80,7 @@ class TemperatureSeriesOut(BaseModel):
 
 
 @router.get("")
-def current(cfg: ConfigDep, monitor: MonitorDep) -> TemperatureOut:
+def current(cfg: ConfigDep, engine: EngineDep, monitor: MonitorDep) -> TemperatureOut:
     t = cfg.temperature
     latest = monitor.latest
     values: dict[str, float] = {}
@@ -113,6 +114,7 @@ def current(cfg: ConfigDep, monitor: MonitorDep) -> TemperatureOut:
         warn_celsius=t.warn_celsius,
         critical_celsius=t.critical_celsius,
         sampled_at=sampled_at,
+        has_history=has_temperature_history(engine),
         sensors=[
             SensorOut(
                 id=s,

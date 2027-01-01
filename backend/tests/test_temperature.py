@@ -1,5 +1,6 @@
 """PC の CPU・GPU 温度の収集・API・通知（#95）。macmon は実行せず、コマンド実行をモックする。"""
 
+import asyncio
 import json
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -75,7 +76,7 @@ def fake_run(monkeypatch, *, stdout="", returncode=0, exc=None):
         calls.append((argv, kwargs))
         if exc:
             raise exc
-        return SimpleNamespace(stdout=stdout, returncode=returncode)
+        return SimpleNamespace(stdout=stdout, stderr="boom", returncode=returncode)
 
     monkeypatch.setattr(temp.subprocess, "run", run)
     monkeypatch.setattr(temp, "find_command", lambda c: "/opt/homebrew/bin/macmon")
@@ -174,6 +175,34 @@ def test_downsample_purge_and_series(engine):
     assert rows(engine, HostTemperatureRollup) == [] and len(rows(engine)) == 1
 
 
+def test_rollup_merges_and_overlap_is_not_counted_twice(engine):
+    now = datetime(2027, 1, 2, 12, 0, tzinfo=UTC)
+    old = datetime(2027, 1, 1, 0, 0, tzinfo=UTC)
+    add(engine, "cpu", 50.0, old)
+    downsample_temperature(engine, 24, now)
+    add(engine, "cpu", 70.0, old + timedelta(seconds=30))
+    # 間引きの途中で読んだ場合と同じく、同じ区間が集約と生データの両方にある
+    week = build_temperature_series(engine, ("cpu",), "7d", now)
+    assert week["sensors"][0]["stats"] == {"avg": 50.0, "min": 50.0, "max": 50.0}
+    downsample_temperature(engine, 24, now)
+    (roll,) = rows(engine, HostTemperatureRollup)
+    assert (roll.samples, roll.celsius_avg, roll.celsius_max) == (2, 60, 70)
+
+
+def test_disabled_monitor_still_purges_and_stops(engine):
+    add(engine, "cpu", 50.0, datetime.now(UTC) - timedelta(days=30))
+    m = make_monitor(engine, Reading({"cpu": 60.0}), enabled=False)
+
+    async def run():
+        m.start()
+        await asyncio.sleep(0.2)
+        await m.stop()
+
+    asyncio.run(run())
+    assert rows(engine) == [] and rows(engine, HostTemperatureRollup) == []
+    assert m.latest is None
+
+
 # --- API ---
 
 
@@ -205,7 +234,9 @@ def test_api_not_installed_and_disabled(engine):
     m = make_monitor(engine, Reading(problem="not_found"))
     m.collect()
     body = get(engine, m, "/api/temperature").json()
-    assert body["reason"] == "not_found"
+    assert body["reason"] == "not_found" and body["has_history"] is False
+    add(engine, "cpu", 50.0)
+    assert get(engine, m, "/api/temperature").json()["has_history"] is True
     assert body["status"] == "unavailable" and "brew install macmon" in body["hint"]
     off = make_monitor(engine, Reading(), enabled=False)
     assert get(engine, off, "/api/temperature").json()["status"] == "disabled"
@@ -281,7 +312,7 @@ def test_notify_cooldown_summarizes(engine):
     assert step(engine, n, 60) == []  # 通知していない超過の回復は送らない
     clock.t += 601
     (summary,) = step(engine, n, 60)
-    assert "1 件" in summary
+    assert "1 回" in summary and "現在は回復" in summary and "60.0℃" in summary
 
 
 def test_notify_recovery_after_suppressed_exceedance_is_summarized(engine):
@@ -292,7 +323,8 @@ def test_notify_recovery_after_suppressed_exceedance_is_summarized(engine):
     step(engine, n, 60)
     assert step(engine, n, 81) == []
     clock.t += 601
-    assert "1 件" in step(engine, n, 81)[0]
+    msg = step(engine, n, 81)[0]
+    assert "現在も超過" in msg and "81.0℃" in msg and "閾値 80℃" in msg
     assert "回復" in step(engine, n, 60)[0]
 
 

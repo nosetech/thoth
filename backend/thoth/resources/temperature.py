@@ -53,6 +53,7 @@ class Reading:
 
     values: dict[str, float] = field(default_factory=dict)
     problem: Problem | None = None
+    detail: str = field(default="", compare=False)  # 失敗の原因（ログ用）
 
 
 class Sensor(Protocol):
@@ -114,10 +115,11 @@ class MacmonSensor:
                 env=env,
                 check=False,
             )
-        except (OSError, subprocess.SubprocessError):
-            return Reading(problem="failed")
+        except (OSError, subprocess.SubprocessError) as e:
+            return Reading(problem="failed", detail=str(e))
         if proc.returncode != 0:
-            return Reading(problem="failed")
+            detail = f"exit {proc.returncode}: {proc.stderr.strip()[-200:]}"
+            return Reading(problem="failed", detail=detail)
         return parse_macmon(proc.stdout)
 
 
@@ -153,8 +155,8 @@ class TemperatureMonitor:
         self._problem_logged: Problem | None = None
         self.latest: Latest | None = None
 
-    def collect(self) -> Latest:
-        """1 回分を取得して保存する（同期。スレッドで呼ぶ）。"""
+    def collect(self) -> Latest | None:
+        """1 回分を取得して保存する（同期。スレッドで呼ぶ）。無効なら間引き・削除だけ行う。"""
         now_mono = time.monotonic()
         if now_mono >= self._next_purge:
             self._next_purge = now_mono + PURGE_INTERVAL
@@ -163,12 +165,19 @@ class TemperatureMonitor:
                 purge_temperature(self._engine, self.retention_days)
             except Exception:
                 logger.exception("温度の間引き・削除に失敗しました")
+        if not self.enabled:
+            return None
         reading = self._sensor.read()
         latest = Latest(reading, self._clock())
         if reading.problem != self._problem_logged:  # 同じ理由は 1 回だけ出す
             self._problem_logged = reading.problem
             if reading.problem:
-                logger.info("温度を取得できません（%s: %s）", self.sensor_name, reading.problem)
+                logger.warning(
+                    "温度を取得できません（%s: %s %s）",
+                    self.sensor_name,
+                    reading.problem,
+                    reading.detail,
+                )
         if reading.values and not self._stopping:
             with Session(self._engine) as s:
                 s.add_all(
@@ -180,8 +189,8 @@ class TemperatureMonitor:
         return latest
 
     def start(self) -> None:
-        if self.enabled:
-            self._task = asyncio.create_task(self._loop())
+        # 無効でも、保存済みの値の間引き・削除は続ける
+        self._task = asyncio.create_task(self._loop())
 
     async def stop(self) -> None:
         self._stopping = True

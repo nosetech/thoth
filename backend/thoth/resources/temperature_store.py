@@ -109,6 +109,14 @@ def purge_temperature(engine: Engine, retention_days: int, now: datetime | None 
     return n
 
 
+def has_temperature_history(engine: Engine) -> bool:
+    with Session(engine) as s:
+        return any(
+            s.scalar(select(m.id).limit(1)) is not None
+            for m in (HostTemperatureSample, HostTemperatureRollup)
+        )
+
+
 def build_temperature_series(
     engine: Engine, sensors: tuple[str, ...], period: str, now: datetime | None = None
 ) -> dict:

@@ -130,6 +130,7 @@ class Notifier:
         self._temp_max_age = timedelta(seconds=max(temperature_interval * 3, 60))
         self._started_at = datetime.now(UTC)
         self._temp_level: dict[str, str] = {}
+        self._temp_value: dict[str, float] = {}
         self._temp_alerted: set[str] = set()  # 超過を通知済みのセンサー（回復を通知する）
         self._failing = False
         self._task: asyncio.Task | None = None
@@ -285,6 +286,7 @@ class Notifier:
             prev = self._temp_level.get(sensor)
             level = self._next_level(prev, celsius)
             self._temp_level[sensor] = level
+            self._temp_value[sensor] = celsius
             if prev is None:  # 起動時点の超過は通知しない
                 continue
             name = f"{sensor.upper()} 温度"
@@ -308,6 +310,18 @@ class Notifier:
                 )
         return items
 
+    def _temperature_summary(self, sensor: str, level: str, count: int, label: str) -> str:
+        """抑制した超過のまとめ。今の温度と、回復したかどうかを添える。"""
+        recovered = self._temp_level.get(sensor, "ok") == "ok"
+        if not recovered:  # 超過が続いていればここが通知になるので、回復も伝える
+            self._temp_alerted.add(sensor)
+        limit = getattr(self._temp, f"{level}_celsius")
+        state = "現在は回復" if recovered else "現在も超過"
+        return (
+            f"{label}: 前回の通知後に {count} 回（通知を抑制していました。{state}: "
+            f"{self._temp_value[sensor]:.1f}℃、閾値 {limit:g}℃）"
+        )
+
     # --- 送信 ---
 
     def collect(self) -> list[str]:
@@ -320,9 +334,9 @@ class Notifier:
         if self._cfg.temperature and self._temp is not None:
             items += self._collect_temperature(now)
         for key, count, label in self._throttle.due(now):
-            # 超過が続いたまま抑制期間が明けた場合は、ここが通知になるので回復も伝える
-            if key[0] == "temperature" and self._temp_level.get(key[1], "ok") != "ok":
-                self._temp_alerted.add(key[1])
+            if key[0] == "temperature":
+                items.append(self._temperature_summary(key[1], key[2], count, label))
+                continue
             items.append(f"{label}: 前回の通知後に {count} 件（通知を抑制していました）")
         return items
 

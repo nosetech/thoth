@@ -14,6 +14,7 @@ export type Temperature = {
   critical_celsius: number;
   sampled_at: string | null;
   sensors: { id: SensorId; celsius: number | null; state: TempState }[];
+  has_history: boolean;
 };
 
 export type TempPoint = { at: string; avg: number; min: number; max: number };
@@ -61,7 +62,7 @@ export function stateChangeMessage(prev: Temperature | null, next: Temperature):
 /** データが 1 点も無いか。 */
 export const isEmptySeries = (s: TempSeries) => s.sensors.every((x) => x.points.length === 0);
 
-/** 全センサーの点の時刻（重複なし・昇順）。「データなし」の区間とキーボードの移動に使う。 */
+/** 全センサーの点の時刻（重複なし・昇順）。「データなし」の区間に使う。 */
 export function timeline(s: TempSeries): { at: string }[] {
   const at = new Set(s.sensors.flatMap((x) => x.points.map((p) => p.at)));
   return [...at].sort((a, b) => Date.parse(a) - Date.parse(b)).map((v) => ({ at: v }));
