@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 配布版: backend と frontend をバックグラウンドで起動する。
 # frontend はビルド済みの standalone 出力(frontend/server.js)を node で起動する(npm・ビルドは不要)。
-# frontend の bind 先は .env の LAN_IP / TAILSCALE_IP(どちらか一方)で指定する。未指定なら 127.0.0.1。
+# frontend の bind 先は、ダッシュボードで公開モードを選んでいればそのモード(#108)、
+# 未選択なら .env の LAN_IP / TAILSCALE_IP(どちらか一方)で指定する。未指定なら 127.0.0.1。
 set -euo pipefail
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -26,16 +27,7 @@ check_port_free frontend "$FRONTEND_HOST" "$FRONTEND_PORT"
 (cd "$ROOT/backend" && { nohup "$(backend_python)" -m thoth.main \
   >>"$LOG_DIR/backend.log" 2>&1 & echo $! >"$(pid_file backend)"; })
 
-# BACKEND_URL は /api/* の中継先(実行時に読むため、ポートを変えてもビルドし直す必要はない)。
-# standalone の server.js は HOSTNAME / PORT で bind 先を決める。
-# Slack の Webhook URL は frontend に渡さない(frontend は使わず、ps に環境変数が出る事故を避ける)。
-# server.js は絶対パスで渡す(argv が短いと、Next.js が設定するプロセス名の長さで ps に環境変数が漏れるため)。
-# プロセス名(#82)の --require も NODE_OPTIONS ではなく引数で渡し、argv を十分な長さにする。
-FRONTEND_TITLE="$(frontend_process_name)"
-(cd "$ROOT/frontend" && { env -u THOTH_SLACK_WEBHOOK_URL NODE_ENV=production \
-  HOSTNAME="$FRONTEND_HOST" PORT="$FRONTEND_PORT" BACKEND_URL="http://127.0.0.1:$BACKEND_PORT" \
-  PROCESS_TITLE="$FRONTEND_TITLE" \
-  nohup node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/server.js" >>"$LOG_DIR/frontend.log" 2>&1 & echo $! >"$(pid_file frontend)"; })
+start_frontend
 
 echo "起動しました: backend http://127.0.0.1:$BACKEND_PORT / frontend http://$FRONTEND_HOST:$FRONTEND_PORT"
 if [ "$FRONTEND_PUBLIC" = 0 ]; then

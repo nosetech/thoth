@@ -19,6 +19,7 @@ from thoth.api import (
     process,
     resources,
     scheduled,
+    self_bind,
     service_health,
     temperature,
     version,
@@ -122,6 +123,7 @@ app.include_router(bulk.router)
 app.include_router(mode.router)
 app.include_router(version.router)
 app.include_router(caffeinate.router)
+app.include_router(self_bind.router)
 
 
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"

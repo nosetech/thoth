@@ -278,11 +278,22 @@ if [ -f "$OLD/.env" ]; then
   lan="$(grep -cE '^[[:space:]]*(export[[:space:]]+)?LAN_IP=[^[:space:]#]' "$OLD/.env" || true)"
   ts="$(grep -cE '^[[:space:]]*(export[[:space:]]+)?TAILSCALE_IP=[^[:space:]#]' "$OLD/.env" || true)"
   [ "$lan" = 0 ] || [ "$ts" = 0 ] \
-    || warn ".env で LAN_IP と TAILSCALE_IP が同時に指定されています。起動時エラーになるため、どちらか一方にしてください"
+    || warn ".env で LAN_IP と TAILSCALE_IP が同時に指定されています。ダッシュボードで公開モードを選んでいない場合は起動時エラーになるため、どちらか一方にしてください"
   echo "  LAN_IP / TAILSCALE_IP は環境(ネットワーク)依存です。移行後に値が現在の環境と合っているか確認してください"
 else
   echo "  旧の .env がないためスキップ"
 fi
+
+# ---- 公開モード(ダッシュボードで選んだ bind 先。#108) ----
+# ログディレクトリの状態ファイルだけは --with-logs が無くても引き継ぐ
+for f in "$OLD_LOG"/thoth.*.bind_mode; do
+  [ -f "$f" ] && [ "$OLD_LOG" != "$NEW_LOG" ] || continue
+  mkdir -p "$NEW_LOG"
+  if prepare_dest "$NEW_LOG/$(basename "$f")"; then
+    cp -p "$f" "$NEW_LOG/$(basename "$f")"
+    echo "[bind_mode] コピーしました: $NEW_LOG/$(basename "$f")"
+  fi
+done
 
 # ---- logs ----
 echo "[logs]"

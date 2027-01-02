@@ -8,19 +8,19 @@ from fastapi import Depends, HTTPException, Request
 
 from thoth.api.deps import get_config
 from thoth.config import Config
-from thoth.process.env import public_ips
+from thoth.selfbind import self_ips
 
 CSRF_HEADER = "x-thoth-request"
 
 
 def _public_hosts(cfg: Config) -> list[str]:
-    """config.yaml の constants / thoth の環境変数の LAN_IP / TAILSCALE_IP のうち有効な IP。
+    """config.yaml の constants / thoth の環境変数 / .env の LAN_IP / TAILSCALE_IP のうち有効な IP。
 
     frontend を LAN / VPN に公開している場合、ブラウザの Origin はそのホストになる。
-    解決は起動時の検証（process.env.public_ips）と共通。
+    解決は公開モードの切り替え（selfbind.self_ips。#108）と共通。
     """
     hosts: list[str] = []
-    for raw in public_ips(cfg.constants).values():
+    for raw in self_ips(cfg).values():
         ip = ipaddress.ip_address(raw)
         hosts.append(f"[{ip}]" if ip.version == 6 else str(ip))
     return hosts

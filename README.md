@@ -33,6 +33,8 @@ LAN_IP=192.168.10.101 scripts/start.sh   # frontend をその IP にのみ bind�
 THOTH_FRONTEND_MODE=dev scripts/start.sh # frontend を開発サーバで起動
 ```
 
+ダッシュボードの「公開モード」で、ローカル / LAN / Tailscale を切り替えて frontend だけを再起動することもできます（`start.sh` か `service.sh` で起動している場合。IP は `config.yaml` の `constants`・環境変数・`.env` で両方指定できます）。選んだモードは次回の起動にも使われ、取り消すには `logs/thoth.<instance>.bind_mode` を削除します。認証が無いため、公開中は同じネットワークの利用者も切り替えられます。
+
 - 既定ポートは backend 8900 / frontend 3900（`config/config.yaml` で変更。他アプリ: deep-tracker 8700/3700、focara 8800/3800、producer-desk 8787/3000 と衝突しない値）。使用中のポートがあるとエラー終了する。
 - ログと PID は `log.dir`（既定 `logs/`）に置く。backend は常に `127.0.0.1`。
 - 常時起動（macOS / launchd）: `scripts/service.sh install|uninstall|start|stop|restart|status`。plist のテンプレートは `scripts/com.nosetech.thoth.*.plist.example`。`start.sh` とは併用できない。事前に `backend/` で `uv sync`、`frontend/` で `npm ci` を済ませる。

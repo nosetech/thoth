@@ -18,6 +18,7 @@ import { JobBadge } from "@/components/apps/ScheduledParts";
 import { WebLinkAnchor } from "@/components/apps/WebLinkParts";
 import { Badge, Spinner, fmtTime, type Tone } from "@/components/apps/parts";
 import { SevBadge } from "@/components/ErrorsView";
+import { BindModeSection } from "@/components/dashboard/BindModeSection";
 import { useDashboardData } from "@/components/dashboard/useDashboardData";
 import { useShellStatus } from "@/components/shell/ShellStatus";
 import { EmptyState, ErrorState } from "@/components/states";
@@ -246,7 +247,7 @@ export function DashboardView() {
         <h1 className="text-primary-foreground text-2xl font-bold tracking-widest">DASHBOARD</h1>
         {screen === "normal" && (
           <p className="text-foreground/80 mt-1">
-            参照専用の概要です。起動・停止などの操作は APPS で行います。
+            概要です。起動・停止などの操作は APPS で行います(公開モードの切り替えはこの画面の下部)。
           </p>
         )}
       </div>
@@ -277,6 +278,9 @@ export function DashboardView() {
             <span>APPS を開く</span>
           </Button>
         </EmptyState>
+        <div className="mt-6">
+          <BindModeSection paused={paused} />
+        </div>
       </div>
     );
   }
@@ -300,6 +304,9 @@ export function DashboardView() {
     <div>
       {head}
       <Normal apps={d.apps} d={d} />
+      <div className="mt-6">
+        <BindModeSection paused={paused} />
+      </div>
     </div>
   );
 }

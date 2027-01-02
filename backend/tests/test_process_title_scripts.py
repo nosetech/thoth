@@ -63,7 +63,6 @@ def deploy(tmp_path: Path):
     (next_bin / "next").touch()
     (root / "frontend" / ".next").mkdir()
     (root / "frontend" / ".next" / "BUILD_ID").touch()
-    (root / "frontend" / "server.js").touch()
     shutil.copytree(REPO / "scripts", root / "scripts")
 
     bin_dir = tmp_path / "bin"
@@ -149,6 +148,7 @@ def test_start_sh_runs_next_directly(deploy, mode):
 def test_dist_start_sh_passes_require_as_argument(deploy):
     root, records, env = deploy
     shutil.copy(REPO / "dist" / "scripts" / "start.sh", root / "scripts" / "start.sh")
+    (root / "frontend" / "server.js").touch()  # 配布版だけにある
     (root / ".env").write_text("FRONTEND_PROCESS_NAME='my-front'\n", encoding="utf-8")
     r = _bash(root, env, "scripts/start.sh")
     assert r.returncode == 0, r.stderr

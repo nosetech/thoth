@@ -20,9 +20,33 @@ for k, v in {
   PID_DIR="$LOG_DIR"
 }
 
-# frontend の bind 先を TAILSCALE_IP / LAN_IP から決める(0.0.0.0 は使わない)。
-# 両方指定はエラー、どちらも未指定なら 127.0.0.1(ローカルのみ)。
+# ダッシュボードで選んだ公開モードの状態ファイル(#108)。load_config の後に使う。
+bind_mode_file() { echo "$PID_DIR/thoth.$INSTANCE.bind_mode"; }
+
+# 保存されたモード(local / lan / vpn)を出力する。未保存・不正な内容は失敗する。
+saved_bind_mode() {
+  local f mode; f="$(bind_mode_file)"
+  [ -f "$f" ] || return 1
+  mode="$(tr -d '[:space:]' <"$f")"
+  case "$mode" in local | lan | vpn) echo "$mode" ;; *) return 1 ;; esac
+}
+
+# frontend の bind 先を決める(0.0.0.0 は使わない)。
+# 公開モードが保存されていれば、そのモードの IP(config.yaml の constants → 環境変数 → .env)を使う。
+# 解決できなければ警告して 127.0.0.1。
+# 未保存なら TAILSCALE_IP / LAN_IP から決める(両方指定はエラー、どちらも未指定なら 127.0.0.1)。
 resolve_frontend_host() {
+  local mode host
+  if mode="$(saved_bind_mode)"; then
+    FRONTEND_HOST=127.0.0.1 FRONTEND_PUBLIC=0
+    [ "$mode" != local ] || return 0
+    if host="$(cd "$ROOT/backend" && uv run python -m thoth.selfbind "$mode")"; then
+      FRONTEND_HOST=$host FRONTEND_PUBLIC=1
+    else
+      echo "警告: 公開モード $mode の IP が解決できないため、127.0.0.1 で起動します" >&2
+    fi
+    return 0
+  fi
   local lan="${LAN_IP:-}" ts="${TAILSCALE_IP:-}"
   if [ -n "$lan" ] && [ -n "$ts" ]; then
     echo "LAN_IP と TAILSCALE_IP は同時に指定できません。どちらか一方だけを指定してください" >&2
@@ -46,6 +70,58 @@ pid_file() { echo "$PID_DIR/thoth.$INSTANCE.$1.pid"; }
 is_running() {
   local f; f="$(pid_file "$1")"
   [ -f "$f" ] && kill -0 "$(cat "$f")" 2>/dev/null
+}
+
+# npm / uv は子プロセスを起こすので、子孫を先に止めてから親を止める
+kill_tree() {
+  local pid=$1 child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do kill_tree "$child"; done
+  kill "$pid" 2>/dev/null || true
+}
+
+# PID ファイルに記録したプロセスだけを止め、終了を待つ(最大約10秒)。引数: サービス名
+stop_service() {
+  local f pid _
+  f="$(pid_file "$1")"
+  if is_running "$1"; then
+    pid="$(cat "$f")"
+    kill_tree "$pid"
+    for _ in $(seq 1 50); do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    echo "$1 を停止しました"
+  else
+    echo "$1 は起動していません"
+  fi
+  rm -f "$f"
+}
+
+# frontend を FRONTEND_HOST:FRONTEND_PORT でバックグラウンド起動する(start.sh と公開モードの切り替えで共通)。
+# 配布版は frontend/server.js(standalone)、開発用は next(THOTH_FRONTEND_MODE=start|dev)を node で起動する。
+# BACKEND_URL は /api/* の中継先。backend は常に 127.0.0.1。
+# PID ファイルにサーバー自身の PID を記録し、ps 上の名前を変えられるよう、npm を介さず node で直接起動する(#82)。
+# --require は NODE_OPTIONS ではなく引数で渡し、パスは絶対パスにする(argv が短いと、プロセス名の
+# 書き換えで ps に環境変数が漏れる)。Slack の Webhook URL は frontend に渡さない。
+start_frontend() {
+  local title; title="$(frontend_process_name)"
+  if [ -f "$ROOT/frontend/server.js" ]; then
+    # standalone の server.js は HOSTNAME / PORT で bind 先を決める
+    (cd "$ROOT/frontend" && { env -u THOTH_SLACK_WEBHOOK_URL NODE_ENV=production \
+      HOSTNAME="$FRONTEND_HOST" PORT="$FRONTEND_PORT" BACKEND_URL="http://127.0.0.1:$BACKEND_PORT" \
+      PROCESS_TITLE="$title" \
+      nohup node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/server.js" >>"$LOG_DIR/frontend.log" 2>&1 & echo $! >"$(pid_file frontend)"; })
+    return
+  fi
+  local mode="${THOTH_FRONTEND_MODE:-start}" dev_origins="${ALLOWED_DEV_ORIGINS:-}" node_env=()
+  # 開発サーバは bind 先を許可オリジンの既定にする(未指定だと /_next/* が403になる)
+  if [ -z "$dev_origins" ] && [ "$FRONTEND_PUBLIC" = 1 ]; then dev_origins="$FRONTEND_HOST"; fi
+  # npm run start が付けていた NODE_ENV は start モードだけ指定する(next dev は NODE_ENV があると壊れる)
+  if [ "$mode" = start ]; then node_env=(NODE_ENV=production); fi
+  (cd "$ROOT/frontend" && { env -u NODE_ENV -u THOTH_SLACK_WEBHOOK_URL ${node_env[@]+"${node_env[@]}"} \
+    ALLOWED_DEV_ORIGINS="$dev_origins" BACKEND_URL="http://127.0.0.1:$BACKEND_PORT" PROCESS_TITLE="$title" \
+    nohup node --require "$ROOT/scripts/set_process_title.cjs" "$ROOT/frontend/node_modules/next/dist/bin/next" \
+    "$mode" -H "$FRONTEND_HOST" -p "$FRONTEND_PORT" >>"$LOG_DIR/frontend.log" 2>&1 & echo $! >"$(pid_file frontend)"; })
 }
 
 # launchd(常時起動)のラベルと登録状態。service.sh / start.sh 共通。
