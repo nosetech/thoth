@@ -61,16 +61,33 @@ export function pointRadii(data: { y: number | null }[]): number[] {
 }
 
 /**
- * 状態の変化の読み上げ文。変化が無い・初回は null。収集全体が成功している間に 1 つのセンサーの
- * 値が欠ける・戻るのは繰り返し起きる（GPU の休止）ので読み上げない。
+ * 次の比較の基準。収集全体が成功している間に 1 つのセンサーの値が欠けるのは繰り返し起きる
+ * （GPU の休止）ので、そのセンサーは最後に読めた状態を保つ。
+ */
+export function rememberStates(prev: Temperature | null, next: Temperature): Temperature {
+  if (prev === null || next.status !== "ok") return next;
+  return {
+    ...next,
+    sensors: next.sensors.map((s) => {
+      const before = prev.sensors.find((p) => p.id === s.id);
+      return s.state === "unavailable" && before ? { ...s, state: before.state } : s;
+    }),
+  };
+}
+
+/**
+ * 状態の変化の読み上げ文。変化が無い・初回は null。prev は rememberStates で作った基準。
+ * 収集できている間の欠けは読み上げず、戻ったときは最後に読めた状態と違う場合だけ読み上げる
+ * （一度も読めていないセンサーは注意・危険のときだけ）。
  */
 export function stateChangeMessage(prev: Temperature | null, next: Temperature): string | null {
   if (prev === null) return null;
-  const bothOk = prev.status === "ok" && next.status === "ok";
   const changed = next.sensors.filter((s) => {
     const before = prev.sensors.find((p) => p.id === s.id)?.state;
     if (before === s.state) return false;
-    return !(bothOk && (before === "unavailable" || s.state === "unavailable"));
+    if (prev.status !== "ok" || next.status !== "ok") return true;
+    if (s.state === "unavailable") return false;
+    return before !== "unavailable" || s.state !== "ok";
   });
   if (changed.length === 0) return null;
   return changed

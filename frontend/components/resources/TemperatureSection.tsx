@@ -50,6 +50,7 @@ import {
   formatCelsius,
   isEmptySeries,
   pointRadii,
+  rememberStates,
   stateChangeMessage,
   thresholdLabel,
   timeline,
@@ -473,7 +474,7 @@ export function TemperatureSection() {
       // 値の更新ごとには読み上げず、状態が変わったときだけ
       const message = stateChangeMessage(prev.current, next);
       if (message) announce(message);
-      prev.current = next;
+      prev.current = rememberStates(prev.current, next);
       failedRef.current = false;
       setData(next);
       setFailed(false);

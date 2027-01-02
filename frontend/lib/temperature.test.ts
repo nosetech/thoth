@@ -5,6 +5,7 @@ import {
   formatCelsius,
   isEmptySeries,
   pointRadii,
+  rememberStates,
   stateChangeMessage,
   thresholdLabel,
   timeline,
@@ -60,11 +61,24 @@ test("前後が欠けた点だけ丸を描く", () => {
   assert.deepEqual(pointRadii(ys(1, null, 2)), [4, 0, 4]);
 });
 
-test("収集できている間の 1 センサーの欠けは読み上げない", () => {
-  const gone = now(0, "ok");
-  gone.sensors = [{ id: "cpu", celsius: null, state: "unavailable" }];
-  assert.equal(stateChangeMessage(now(50, "ok"), gone), null);
+test("欠けは読み上げず、戻ったら最後に読めた状態と違うときだけ読み上げる", () => {
+  const gone: Temperature = {
+    ...now(0, "ok"),
+    sensors: [{ id: "cpu", celsius: null, state: "unavailable" }],
+  };
+  /** 欠けを挟んで after が読めたときの読み上げ。 */
+  const across = (before: Temperature, after: Temperature) => {
+    assert.equal(stateChangeMessage(before, gone), null);
+    return stateChangeMessage(rememberStates(before, gone), after);
+  };
+  assert.equal(across(now(50, "ok"), now(50, "ok")), null);
+  assert.equal(across(now(90, "warn"), now(90, "warn")), null);
+  assert.equal(across(now(50, "ok"), now(90, "warn")), "CPU 温度は注意です(90.0℃)");
+  assert.equal(across(now(90, "warn"), now(50, "ok")), "CPU 温度は正常です(50.0℃)");
+  // 一度も読めていないセンサー
   assert.equal(stateChangeMessage(gone, now(50, "ok")), null);
+  assert.equal(stateChangeMessage(gone, now(90, "warn")), "CPU 温度は注意です(90.0℃)");
+  // 収集全体の失敗は読み上げる
   const down: Temperature = { ...gone, status: "unavailable" };
   assert.equal(stateChangeMessage(now(50, "ok"), down), "CPU 温度は取得できません(—)");
 });
