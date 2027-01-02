@@ -47,15 +47,38 @@ export const formatCelsius = (v: number | null) => (v === null ? "—" : `${v.to
 export const thresholdLabel = (t: { warn_celsius: number; critical_celsius: number }) =>
   `注意 ${t.warn_celsius}℃ / 危険 ${t.critical_celsius}℃`;
 
-/** 状態の変化の読み上げ文。変化が無い・初回は null。 */
+/**
+ * 点の半径。GPU が休止中は値が欠けるため、前後が欠けた点は線にならない。その点だけ丸を描く
+ * （点が 2 つ以下なら全部描く）。
+ */
+export function pointRadii(data: { y: number | null }[]): number[] {
+  const few = data.filter((d) => d.y !== null).length <= 2;
+  return data.map((d, i) => {
+    if (d.y === null) return 0;
+    if (few) return 4;
+    return (data[i - 1]?.y ?? null) === null && (data[i + 1]?.y ?? null) === null ? 2 : 0;
+  });
+}
+
+/**
+ * 状態の変化の読み上げ文。変化が無い・初回は null。収集全体が成功している間に 1 つのセンサーの
+ * 値が欠ける・戻るのは繰り返し起きる（GPU の休止）ので読み上げない。
+ */
 export function stateChangeMessage(prev: Temperature | null, next: Temperature): string | null {
   if (prev === null) return null;
-  const changed = next.sensors.filter(
-    (s) => prev.sensors.find((p) => p.id === s.id)?.state !== s.state,
-  );
+  const bothOk = prev.status === "ok" && next.status === "ok";
+  const changed = next.sensors.filter((s) => {
+    const before = prev.sensors.find((p) => p.id === s.id)?.state;
+    if (before === s.state) return false;
+    return !(bothOk && (before === "unavailable" || s.state === "unavailable"));
+  });
   if (changed.length === 0) return null;
   return changed
-    .map((s) => `${SENSOR_LABELS[s.id]}は${STATE_LABELS[s.state]}です(${formatCelsius(s.celsius)})`)
+    .map((s) => {
+      const state = STATE_LABELS[s.state];
+      const end = s.state === "unavailable" ? "" : "です";
+      return `${SENSOR_LABELS[s.id]}は${state}${end}(${formatCelsius(s.celsius)})`;
+    })
     .join("。");
 }
 

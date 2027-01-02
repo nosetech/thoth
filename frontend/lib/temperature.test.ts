@@ -4,6 +4,7 @@ import { test } from "node:test";
 import {
   formatCelsius,
   isEmptySeries,
+  pointRadii,
   stateChangeMessage,
   thresholdLabel,
   timeline,
@@ -51,4 +52,19 @@ test("点の時刻はセンサーをまとめて昇順にする", () => {
   );
   assert.equal(isEmptySeries(s), false);
   assert.equal(isEmptySeries({ sensors: [] } as unknown as TempSeries), true);
+});
+
+test("前後が欠けた点だけ丸を描く", () => {
+  const ys = (...v: (number | null)[]) => v.map((y) => ({ y }));
+  assert.deepEqual(pointRadii(ys(1, 2, null, 3, null, 4, 5)), [0, 0, 0, 2, 0, 0, 0]);
+  assert.deepEqual(pointRadii(ys(1, null, 2)), [4, 0, 4]);
+});
+
+test("収集できている間の 1 センサーの欠けは読み上げない", () => {
+  const gone = now(0, "ok");
+  gone.sensors = [{ id: "cpu", celsius: null, state: "unavailable" }];
+  assert.equal(stateChangeMessage(now(50, "ok"), gone), null);
+  assert.equal(stateChangeMessage(gone, now(50, "ok")), null);
+  const down: Temperature = { ...gone, status: "unavailable" };
+  assert.equal(stateChangeMessage(now(50, "ok"), down), "CPU 温度は取得できません(—)");
 });

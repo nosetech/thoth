@@ -49,6 +49,7 @@ import {
   STATE_LABELS,
   formatCelsius,
   isEmptySeries,
+  pointRadii,
   stateChangeMessage,
   thresholdLabel,
   timeline,
@@ -98,7 +99,9 @@ function Tiles({ data }: { data: Temperature }) {
                 : data.reason === "not_found"
                   ? `${data.sensor} が見つかりません`
                   : data.status === "ok"
-                    ? `${data.sensor} が ${s.id.toUpperCase()} 温度を返しませんでした`
+                    ? `${data.sensor} が ${s.id.toUpperCase()} 温度を返しませんでした${
+                        s.id === "gpu" ? "(GPU の休止中は読めないことがあります)" : ""
+                      }`
                     : "取得に失敗しています";
         return (
           <li
@@ -162,16 +165,18 @@ function buildConfig(s: TempSeries): ChartConfiguration<"line", { x: number; y: 
     const points = pointsOf(s, id);
     if (points.length === 0) continue;
     const name = id.toUpperCase();
-    const few = points.length <= 2;
+    const avg = withGaps(points, s.resolution_seconds, (p) => p.avg);
     datasets.push({
       ...line(s.aggregated ? `${name}(平均)` : name, colors[id], id === "cpu" ? [] : [7, 4], 2),
-      data: withGaps(points, s.resolution_seconds, (p) => p.avg),
-      pointRadius: few ? 4 : 0,
+      data: avg,
+      pointRadius: pointRadii(avg),
     });
     if (s.aggregated) {
+      const max = withGaps(points, s.resolution_seconds, (p) => p.max);
       datasets.push({
         ...line(`${name} 最大`, colors[id], [1, 3], 1.5),
-        data: withGaps(points, s.resolution_seconds, (p) => p.max),
+        data: max,
+        pointRadius: pointRadii(max),
       });
     }
   }

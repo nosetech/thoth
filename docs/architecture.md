@@ -633,6 +633,7 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - 対象は **Apple Silicon の macOS**。`psutil.sensors_temperatures()` は macOS では使えず、`powermetrics` は root が必要なため、外部コマンド [`macmon`](https://github.com/vladkens/macmon) を使う（sudo 不要）。Intel Mac 用の取得手段は持たない。
 - **thoth は自動インストールしない。** 使う場合は利用者が `brew install macmon` を実行する。未導入でも thoth は起動・動作し、画面と API が「取得できません」と導入のヒントを返すだけ。導入後の再起動は不要（収集のたびにコマンドを探す）。
 - `macmon pipe -s 1` を argv・`shell=False`・タイムアウト 10 秒で実行し、JSON の `temp.cpu_temp_avg` / `temp.gpu_temp_avg` を読む。`null`・0・範囲外は「読めない」とする。thoth の秘密情報の環境変数は渡さない。
+- **GPU が休止中（使用率 0%）は `gpu_temp_avg` が `null` になることが多い**（実機の macmon 0.13.0 で確認）。その回は GPU の値を保存せず、画面は「取得できません」、グラフは前後が欠けた値を点で描く。GPU の回復通知は、次に値が読めた回に送る。
 - launchd から起動すると `PATH` が限定されるため、`PATH` に無ければ `/opt/homebrew/bin`・`/usr/local/bin` も探す。別の場所にある場合は `temperature.command` に絶対パスを指定する。
 
 ## 設定（`config.yaml` の `temperature`）
