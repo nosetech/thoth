@@ -52,6 +52,10 @@ class SwitchError(Exception):
         self.kind = kind
 
 
+class RestartInterrupted(Exception):
+    """再起動スクリプトがシグナルで止められた（thoth の停止など）。起動し直してはいけない。"""
+
+
 @dataclass(frozen=True)
 class LastResult:
     source: str | None
@@ -186,6 +190,8 @@ class Launcher:
                 )
         except (OSError, subprocess.TimeoutExpired) as e:
             raise RuntimeError(f"再起動スクリプトを実行できません（{type(e).__name__}）") from None
+        if r.returncode < 0:
+            raise RestartInterrupted("再起動スクリプトが中断されました")
         if r.returncode != 0:
             raise RuntimeError(
                 f"再起動スクリプトが失敗しました（終了コード {r.returncode}。ログ: {log.name}）"
@@ -306,6 +312,8 @@ class BindModeSwitcher:
         try:
             self.launcher.restart(method, host)
             return None if self._wait_ready(host) else "新しい URL で応答がありません"
+        except RestartInterrupted:
+            raise
         except RuntimeError as e:
             return str(e)
         except Exception as e:
@@ -321,11 +329,11 @@ class BindModeSwitcher:
 
     def _run(self, method: str, source: str | None, target: str, old_host: str, host: str) -> None:
         ok, rolled_back, message = False, False, None
+        previous = selfbind.load_mode(self.cfg)
         try:
             self._sleep(RESPONSE_DELAY)
             if self._stopping.is_set():
                 return
-            previous = selfbind.load_mode(self.cfg)
             selfbind.save_mode(self.cfg, target)
             message = self._start(method, host)
             ok = message is None
@@ -338,6 +346,11 @@ class BindModeSwitcher:
                 rolled_back = back is None or self._still_serving(old_host)
                 if not rolled_back:
                     message = f"{message}。元に戻すことにも失敗しました: {back}"
+        except RestartInterrupted as e:
+            # stop.sh は backend より先にこのスクリプトを止める。切り戻すと停止後に起動してしまう
+            selfbind.save_mode(self.cfg, previous)
+            message = str(e)
+            rolled_back = self._still_serving(old_host)
         except Exception as e:
             logger.exception("公開モードの切り替えに失敗しました")
             message = f"切り替え中にエラーが発生しました（{type(e).__name__}）"

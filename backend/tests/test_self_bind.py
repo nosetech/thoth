@@ -458,3 +458,20 @@ def test_stop_service_kills_a_process_that_ignores_sigterm(tmp_path):
     finally:
         if proc.poll() is None:
             proc.kill()
+
+
+def test_interrupted_restart_script_does_not_restart_again(cfg):
+    launcher = FakeLauncher()
+    calls = []
+
+    def restart(method, host):
+        calls.append(host)
+        launcher.host = None  # stop.sh が止めた
+        raise sw_mod.RestartInterrupted("中断")
+
+    launcher.restart = restart
+    sw, _ = make(cfg, launcher)
+    sw.request("lan")
+    sw.join(5)
+    assert calls == [LAN]
+    assert selfbind.load_mode(cfg) is None and not sw.last_result().rolled_back

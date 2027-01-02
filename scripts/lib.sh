@@ -86,29 +86,37 @@ tree_pids() {
   echo "$pid"
 }
 
-# 終了を待つ(最大約10秒)。引数: PID
+# すべての終了を待つ(最大約10秒)。引数: PID...
 wait_exit() {
-  local _
+  local _ p alive
   for _ in $(seq 1 50); do
-    kill -0 "$1" 2>/dev/null || return 0
+    alive=0
+    for p in "$@"; do
+      if kill -0 "$p" 2>/dev/null; then alive=1; fi
+    done
+    [ "$alive" = 1 ] || return 0
     sleep 0.2
   done
   return 1
 }
 
 # PID ファイルに記録したプロセス(と子孫)だけを止め、終了を待つ。終了しなければ SIGKILL。
-# 止められなければ PID ファイルを残して失敗する。引数: サービス名
+# frontend は子孫の終了も待つ(待ち受けを残さない)。backend の子孫には管理対象アプリが含まれるため、
+# 本体だけを待って強制終了する。止められなければ PID ファイルを残して失敗する。引数: サービス名
 stop_service() {
   local f pid pids
   f="$(pid_file "$1")"
   if is_running "$1"; then
     pid="$(cat "$f")"
-    pids="$(tree_pids "$pid")"
+    pids="$pid"
+    if [ "$1" = frontend ]; then pids="$(tree_pids "$pid")"; fi
     kill_tree "$pid"
-    if ! wait_exit "$pid"; then
+    # shellcheck disable=SC2086
+    if ! wait_exit $pids; then
       # shellcheck disable=SC2086
       kill -9 $pids 2>/dev/null || true
-      wait_exit "$pid" || { echo "$1 を停止できません(pid $pid)" >&2; return 1; }
+      # shellcheck disable=SC2086
+      wait_exit $pids || { echo "$1 を停止できません(pid $pid)" >&2; return 1; }
     fi
     echo "$1 を停止しました"
   else
