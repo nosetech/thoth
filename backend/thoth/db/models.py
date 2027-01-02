@@ -227,6 +227,36 @@ class ResourceRollup(Base):
     procs_max: Mapped[int] = mapped_column(Integer, nullable=False)
 
 
+class HostTemperatureSample(Base):
+    """PC（ホスト）の温度の 1 回分の収集結果（#95）。sensor は cpu / gpu、値は ℃。"""
+
+    __tablename__ = "host_temperature_sample"
+    __table_args__ = (Index("ix_host_temperature_sample_sampled", "sampled_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sensor: Mapped[str] = mapped_column(String, nullable=False)
+    celsius: Mapped[float] = mapped_column(Float, nullable=False)
+    sampled_at: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+
+
+class HostTemperatureRollup(Base):
+    """HostTemperatureSample を 5 分ごとに集約したもの（間引き。#95）。"""
+
+    __tablename__ = "host_temperature_rollup"
+    __table_args__ = (
+        Index("ix_host_temperature_rollup_sensor", "sensor", "bucket_start", unique=True),
+        Index("ix_host_temperature_rollup_bucket", "bucket_start"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    sensor: Mapped[str] = mapped_column(String, nullable=False)
+    bucket_start: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    samples: Mapped[int] = mapped_column(Integer, nullable=False)
+    celsius_avg: Mapped[float] = mapped_column(Float, nullable=False)
+    celsius_min: Mapped[float] = mapped_column(Float, nullable=False)
+    celsius_max: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class AiAnalysis(Base):
     """検知結果（ErrorEvent）1 件に対する AI 分析のジョブと結果（#20）。
 

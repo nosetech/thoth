@@ -16,6 +16,7 @@ import {
   xTicks,
   withGaps,
   totals,
+  type SeriesPoint,
   type ServiceResource,
 } from "./resources.ts";
 
@@ -135,7 +136,7 @@ test("withGaps: 間隔が resolution の 2.5 倍を超えると線を切る", ()
   );
   assert.equal(out[2].x, out[1].x + 300_000); // 欠落の直前の点の 1 区間後で切る
   assert.deepEqual(
-    withGaps([], 300, (x) => x.cpu_avg),
+    withGaps<SeriesPoint>([], 300, (x) => x.cpu_avg),
     [],
   );
 });

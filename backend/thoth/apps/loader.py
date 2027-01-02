@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -10,10 +11,19 @@ from typing import Any
 import yaml
 from pydantic import ValidationError
 
-from thoth.apps.schema import App, AppsFile, Mode, ProcessService
+from thoth.apps.schema import (
+    CONSTANT_NAME_PATTERN,
+    App,
+    AppsFile,
+    Mode,
+    ProcessService,
+    constant_problem,
+)
 
 # 組み込みアプリ（thoth 自身の監視 #72）の id。apps.yaml では使えない
 RESERVED_APP_IDS = frozenset({"thoth"})
+_CONSTANT_REF_RE = re.compile(rf"\$\{{({CONSTANT_NAME_PATTERN})\}}")
+_PORT_VALUE_RE = re.compile(r"-?[0-9]{1,10}")  # 範囲はスキーマが検証する
 
 
 class AppsConfigError(Exception):
@@ -39,6 +49,113 @@ def _fmt_loc(loc: tuple[Any, ...], prefix: str) -> str:
     return out
 
 
+def _substitute(value: Any, constants: Mapping[str, str]) -> Any:
+    """文字列内の定数の参照だけを置き換える。定数でない ``${...}`` と文字列以外はそのまま。"""
+    if not isinstance(value, str):
+        return value
+    return _CONSTANT_REF_RE.sub(lambda m: constants.get(m[1], m[0]), value)
+
+
+def _substitute_argv(value: Any, constants: Mapping[str, str]) -> Any:
+    if not isinstance(value, list):
+        return value
+    return [_substitute(v, constants) for v in value]
+
+
+def _substitute_env(value: Any, constants: Mapping[str, str]) -> Any:
+    if not isinstance(value, dict):
+        return value
+    return {k: _substitute(v, constants) for k, v in value.items()}
+
+
+def _expand_service(
+    svc: Any, constants: Mapping[str, str], declared: Any, where: str
+) -> tuple[Any, dict[str, str | None]]:
+    """サービス定義を展開する。2 つ目は ``port`` のエラー（位置 → 理由。None は報告済み）。"""
+    if not isinstance(svc, dict):
+        return svc, {}
+    out = dict(svc)  # YAML のエイリアスで他のアプリと共有され得るので、元は書き換えない
+    errs: dict[str, str | None] = {}
+    if "env" in out:
+        out["env"] = _substitute_env(out["env"], constants)
+    for key in ("start", "stop"):
+        if key in out:
+            out[key] = _substitute_argv(out[key], constants)
+    if "url" in out:
+        out["url"] = _substitute(out["url"], constants)
+    if isinstance(hc := out.get("healthcheck"), dict):
+        hc = dict(hc)
+        if "url" in hc:
+            hc["url"] = _substitute(hc["url"], constants)
+        if "command" in hc:
+            hc["command"] = _substitute_argv(hc["command"], constants)
+        out["healthcheck"] = hc
+    port = out.get("port")
+    if isinstance(port, str) and (m := _CONSTANT_REF_RE.fullmatch(port)):
+        name, loc = m[1], f"{where}.port"
+        if name not in constants:
+            # 定義はあるが値などが不正な場合は、constants 側のエラーだけを出す
+            # constants がマッピングでない場合も同じく、派生したエラーは出さない
+            broken = not isinstance(declared, dict) or name in declared
+            errs[loc] = None if broken else f"定数 {port} が constants にありません"
+        elif _PORT_VALUE_RE.fullmatch(constants[name]):
+            out["port"] = int(constants[name])
+        else:
+            errs[loc] = f"定数 {port} の値が整数ではありません"
+    return out, errs
+
+
+def _usable_constants(declared: Mapping[Any, Any]) -> dict[str, str]:
+    return {k: str(v) for k, v in declared.items() if constant_problem(k, v) is None}
+
+
+def _expand_constants(raw: Any) -> tuple[Any, dict[str, str | None]]:
+    """アプリごとの ``constants``（#104）を、スキーマ検証の前に展開する。
+
+    型が不正な箇所は展開せず、後段の検証エラーに任せる。
+    """
+    if not isinstance(raw, dict) or not isinstance(raw.get("apps"), list):
+        return raw, {}
+    apps: list[Any] = []
+    errs: dict[str, str | None] = {}
+    for i, app in enumerate(raw["apps"]):
+        if not isinstance(app, dict):
+            apps.append(app)
+            continue
+        declared = app.get("constants", {})
+        constants = _usable_constants(declared if isinstance(declared, dict) else {})
+        out = dict(app)
+        if "env" in out:
+            out["env"] = _substitute_env(out["env"], constants)
+        if isinstance(modes := out.get("modes"), dict):
+            out["modes"] = {
+                name: {**mode, "env": _substitute_env(mode["env"], constants)}
+                if isinstance(mode, dict) and "env" in mode
+                else mode
+                for name, mode in modes.items()
+            }
+        if isinstance(services := out.get("services"), list):
+            expanded = []
+            for j, svc in enumerate(services):
+                new, svc_errs = _expand_service(
+                    svc, constants, declared, f"apps[{i}].services[{j}]"
+                )
+                expanded.append(new)
+                errs.update(svc_errs)
+            out["services"] = expanded
+        apps.append(out)
+    return {**raw, "apps": apps}, errs
+
+
+def _with_default_modes(app: App, default_modes: Mapping[str, Mode]) -> App:
+    """``modes`` を省略したアプリに既定の modes を適用する（env の定数も展開する）。"""
+    constants = _usable_constants(app.constants)
+    modes = {
+        name: Mode(env=_substitute_env(mode.env, constants)) for name, mode in default_modes.items()
+    }
+    return app.model_copy(update={"modes": modes})
+
+
 def _parse_file(path: Path) -> tuple[list[App], list[str]]:
     name = path.name
     try:
@@ -47,15 +164,20 @@ def _parse_file(path: Path) -> tuple[list[App], list[str]]:
         return [], [f"{name}: YAML の解析に失敗しました: {e}"]
     if raw is None:
         raw = {}
+    raw, port_errs = _expand_constants(raw)
+    errs = [f"{name}: {loc}: {msg}" for loc, msg in port_errs.items() if msg is not None]
     try:
         parsed = AppsFile.model_validate(raw)
     except ValidationError as e:
-        errs = []
         for d in e.errors(include_url=False):
             loc = tuple(p for p in d["loc"])
             # discriminated union のタグ名（process/scheduled）は位置から除く
             loc = tuple(p for p in loc if p not in ("process", "scheduled"))
-            errs.append(f"{name}: {_fmt_loc(loc, '')}: {d['msg']}")
+            where = _fmt_loc(loc, "")
+            if where not in port_errs:  # 定数の展開で報告済み
+                errs.append(f"{name}: {where}: {d['msg']}")
+        return [], errs
+    if errs:
         return [], errs
     return list(parsed.apps), []
 
@@ -67,7 +189,21 @@ def _resolve_dir(base: Path, value: str, app_workdir: Path | None = None) -> Pat
     return (app_workdir or base) / p
 
 
-def _validate_semantics(apps: list[App], sources: list[str]) -> list[str]:
+def _constant_env_conflicts(app: App, base: str, default_modes: bool) -> list[str]:
+    """constants の名前と env のキー（アプリ・サービス・モード）の重複（#104）。"""
+    envs = [(f"{base}.env", app.env)]
+    envs += [(f"{base}.services[{j}].env", s.env) for j, s in enumerate(app.services)]
+    note = "（config.yaml の modes）" if default_modes else ""
+    envs += [(f"{base}.modes.{n}.env{note}", m.env) for n, m in app.modes.items()]
+    return [
+        f"{where}.{key}: constants の名前と重複しています"
+        for where, env in envs
+        for key in env
+        if key in app.constants
+    ]
+
+
+def _validate_semantics(apps: list[App], sources: list[str], defaulted: list[bool]) -> list[str]:
     errs: list[str] = []
     seen_app: dict[str, int] = {}
     ports: dict[int, str] = {}
@@ -79,6 +215,7 @@ def _validate_semantics(apps: list[App], sources: list[str]) -> list[str]:
         if app.id in seen_app:
             errs.append(f"{base}.id: id '{app.id}' が重複しています")
         seen_app[app.id] = i
+        errs.extend(_constant_env_conflicts(app, base, defaulted[i]))
         wd = Path(app.workdir).expanduser()
         if not wd.is_absolute():
             errs.append(f"{base}.workdir: 絶対パス（~ 可）で指定してください")
@@ -169,19 +306,18 @@ def load_apps(
 
     apps: list[App] = []
     sources: list[str] = []
+    defaulted: list[bool] = []  # config.yaml の modes を適用したか
     errors: list[str] = []
     for f in files:
         parsed, errs = _parse_file(f)
         errors.extend(errs)
-        apps.extend(
-            a.model_copy(update={"modes": dict(default_modes)})
-            if default_modes is not None and "modes" not in a.model_fields_set
-            else a
-            for a in parsed
-        )
+        for app in parsed:
+            use_default = default_modes is not None and "modes" not in app.model_fields_set
+            apps.append(_with_default_modes(app, default_modes) if use_default else app)
+            defaulted.append(use_default)
         sources.extend([f.name] * len(parsed))
     if not errors:
-        errors = _validate_semantics(apps, sources)
+        errors = _validate_semantics(apps, sources, defaulted)
     if errors:
         raise AppsConfigError(errors)
     return AppRegistry(tuple(apps))

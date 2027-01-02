@@ -5,6 +5,11 @@ apps:
     name: Sample App
     workdir: ~/repo/sample-app
     repository: owner/sample-app   # GitHub の owner/name（AI 分析から改善 issue を作る宛先。省略可）
+    # このアプリの定数（省略可）。同じアプリ内の port / url / healthcheck / start / stop / env で ${NAME} と書くと、
+    # 読み込み・再読み込み時に値に置き換わる。子プロセスの環境変数には自動で渡さないので、必要なら env に書く。
+    # 値は API 応答に含まれるので、秘密情報は書かない。env のキーと同じ名前、LAN_IP / TAILSCALE_IP は使えない
+    constants:
+      BACKEND_PORT: 8000
     # modes を省略すると config.yaml の modes（既定: local のみ）を使う。個別に上書きする場合:
     # modes:
     #   local: {}
@@ -21,12 +26,13 @@ apps:
         start: [uv, run, python, -m, app.main]
         workdir: backend
         log_paths: [logs/app.log]   # 閲覧・エラー検知の対象（workdir 基準）
-        port: 8000
+        env: { PORT: "${BACKEND_PORT}" }   # 起動スクリプトが PORT を読む場合
+        port: "${BACKEND_PORT}"   # port で定数を使うときは "${NAME}" の形だけ（数値の直書きも可）
         # Web 画面を持つサービスだけに指定する（省略可）。${VAR} は選択中モードの env から展開する。
-        # モードでアクセス先が変わる場合は env で APP_HOST などを定義して "http://${APP_HOST}:8000/" と書く。
+        # モードでアクセス先が変わる場合は env で APP_HOST などを定義して "http://${APP_HOST}:${BACKEND_PORT}/" と書く。
         # 展開結果は API 応答に含まれるので、秘密情報を持つ env は参照しない
-        url: "http://127.0.0.1:8000/"
-        healthcheck: { type: http, url: "http://127.0.0.1:8000/api/health" }
+        url: "http://127.0.0.1:${BACKEND_PORT}/"
+        healthcheck: { type: http, url: "http://127.0.0.1:${BACKEND_PORT}/api/health" }
         auto_restart: { max_retries: 5 }   # 異常時に自動再起動（省略時は無効）
       # 起動スクリプト型: start が対象をバックグラウンド起動して終了する。PID は pid_file（workdir 基準）が正
       - id: scripted

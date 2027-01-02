@@ -36,10 +36,34 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `id` | str | ○ | 一意。`^[a-z][a-z0-9-]{0,31}$` |
 | `name` | str | ○ | 表示名 |
 | `description` | str | | 説明 |
+| `constants` | map[str, str\|int] | | このアプリの定義内で `${NAME}` として参照する定数。「アプリごとの定数（#104）」参照 |
 | `workdir` | path | ○ | アプリのルート。サービスの既定作業ディレクトリ（絶対パス、`~` 展開可） |
 | `env` | map[str,str] | | アプリ共通の環境変数 |
 | `modes` | map | | 起動モード定義（後述）。省略時は `config.yaml` の `modes`（既定は `local` のみ） |
 | `services` | list[Service] | ○ | 1 件以上。`id` はアプリ内で一意 |
+
+### アプリごとの定数（#104）
+同じポート番号などを 1 か所に書くための、アプリの任意項目 `constants`（名前は `[A-Za-z_][A-Za-z0-9_]*`、値は文字列か整数）。
+
+```yaml
+constants: { BACKEND_PORT: 8000 }
+services:
+  - id: backend
+    kind: process
+    start: [./scripts/backend_start.sh]
+    env: { PORT: "${BACKEND_PORT}" }
+    port: "${BACKEND_PORT}"
+    healthcheck: { type: http, url: "http://127.0.0.1:${BACKEND_PORT}/api/health" }
+```
+
+- **読み込み・再読み込み時に展開する**（`apps/loader.py`）。展開後の値を通常の検証（ポートの範囲・重複、`healthcheck.url` のホスト制限、`url` の形式）にかける。
+- 展開する項目: `port`、`url`、`healthcheck.url`、`healthcheck.command`、`start`、`stop`、`env`（アプリ・サービス・モード。アプリが `modes` を省略したときの `config.yaml` の `modes` を含む）。`log_paths` / `pid_file` / `pid_match` / `workdir` は展開しない。
+- `port` は `"${NAME}"` の形だけを受け付け、値が整数（または数字だけの文字列）なら整数にする。定数でない `"8000"` のような文字列はエラー。
+- 置き換えるのはそのアプリの `constants` にある名前だけ。それ以外の `${...}`（`${LAN_IP}`、`env` のキーなど）は残り、従来どおり実行時に展開する。
+- 読み込みエラーになるもの: 名前が `LAN_IP` / `TAILSCALE_IP` / thoth の秘密情報の名前、同じアプリの `env` のキーとの重複、値に `${` を含む（定数から定数は参照できない）、`port` が未定義の定数を参照、または値が整数でない。
+- `config.yaml` の `constants` に同じ名前があれば、アプリの `constants` を優先する（上記の展開する項目の中で）。`config.yaml` の `constants` は `port` などの読み込み時の展開には使わない。
+- 定数は子プロセスの環境変数に自動では渡さない（渡すときは `env` に書く）。
+- **展開後の値は API 応答に含まれうる。秘密情報を `constants` に書かないこと。**
 
 ### Service（共通）
 | キー | 型 | 必須 | 説明 |
@@ -59,7 +83,7 @@ backend 8900 / frontend 3900。既存アプリ（deep-tracker 8700/3700、focara
 | `stop` | list[str] | | 停止コマンド。省略時は**プロセスグループ**に SIGTERM → `stop_timeout` 後 SIGKILL（`npm run start` など子プロセスを残さないため、thoth は `start_new_session` で起動し、グループ ID を保持する） |
 | `stop_timeout` | int(秒) | | 既定 10 |
 | `start_timeout` | int(秒) | | 既定 30。`pid_file` 指定時に起動コマンドの終了を待つ上限（`npm ci` / ビルドを行う起動スクリプトなどは長めにする） |
-| `port` | int | | 待ち受けポート（死活判定・競合検知に使用） |
+| `port` | int | | 待ち受けポート（死活判定・競合検知に使用）。定数は `"${NAME}"` の形で指定できる（#104） |
 | `pid_file` | path | | あれば PID の正とする。無ければ thoth が起動したプロセスの PID を DB に保持 |
 | `pid_match` | str | | `pid_file` 指定時のみ。PID ファイルの PID を thoth が初めて見るとき、コマンドラインにこの文字列を含まなければ別プロセスとみなす（古い PID ファイル対策） |
 | `healthcheck` | Healthcheck | | 省略時は `port` があれば `tcp`、無ければ PID 生存のみ |
@@ -387,7 +411,7 @@ apps:
 
 # Slack 通知（#17）
 
-エラー検知・ヘルスチェック異常・自動再起動の上限到達を Slack の Incoming Webhook に通知する（実装: `backend/thoth/notify/`）。画面は無い（backend のみ）。
+エラー検知・ヘルスチェック異常・自動再起動の上限到達・PC の温度の超過（#95）を Slack の Incoming Webhook に通知する（実装: `backend/thoth/notify/`）。画面は無い（backend のみ）。
 
 ## Webhook の設定
 - URL は秘密情報なので `config.yaml` には書かない。thoth の環境変数 `THOTH_SLACK_WEBHOOK_URL`、無ければリポジトリ直下の `.env`（git 管理しない。雛形は `.env.example`）から読む。launchd 起動（`scripts/service.sh`）でも `.env` を置けば読まれる。
@@ -403,8 +427,9 @@ apps:
 | `auto_restart` | true | 自動再起動（#13）が上限に達して止まった（`gave_up`）ときに通知する |
 | `cooldown` | 600 | 同じ対象を再通知しない秒数 |
 | `include_line` | true | エラー検知の通知に最新のログ行（先頭 200 文字）を含める。ログに秘密情報が出るアプリでは false にする |
+| `temperature` | true | PC の温度（#95）の閾値超過と回復を通知する |
 
-- 対象: エラー検知はアプリ・サービス・ルールの組、ヘルスチェック・自動再起動はサービス。
+- 対象: エラー検知はアプリ・サービス・ルールの組、ヘルスチェック・自動再起動はサービス、温度はセンサーと段階（注意・危険）の組。
 - ヘルスチェックの回復は、異常になったサービスだけ通知する（異常の通知を抑制していても回復は通知し、抑えた回数を添える）。停止などで `unknown` になったら回復は通知しない。
 - 自動再起動の上限到達も、同じサービスは `cooldown` の間は再通知しない（手動で起動して解除→再び上限到達、の繰り返し）。
 
@@ -599,3 +624,37 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - **環境変数の漏えい防止**: macOS では `process.title` が元の argv より長いと `ps` に環境変数が表示される。そのため `--require` は `NODE_OPTIONS` ではなく引数で絶対パスを渡し、事前読み込みスクリプトは argv0・node の引数・スクリプトのファイル名のバイト長の合計（区切りは数えない）を超える名前を切り詰める。
 - **動作確認用インスタンス**（`scripts/dev-instance.sh`）: 名前に `-dev` を付ける。改名すると `ps eww` に環境変数が出なくなるため、停止前の本人確認は PID・PGID・**起動時刻**の一致で行う（起動時刻の記録が無い、以前の版で起動したインスタンスは従来の環境変数の目印で確認する）。
 - Linux での `ps` 表示は未検証（運用は macOS 前提）。
+
+# PC 温度の収集と通知（#95）
+
+ホスト（PC 本体）の CPU 温度・GPU 温度を定期的に収集して保存し、`/resources` 画面で現在値と時系列を表示して、閾値を超えたら Slack に通知する（実装: `backend/thoth/resources/temperature.py`・`temperature_store.py`、`backend/thoth/api/temperature.py`、`frontend/components/resources/TemperatureSection.tsx`）。デザインは `docs/design-prompt-ui-temperature.md` の指示で追加したもの。
+
+## 取得手段と制約
+- 対象は **Apple Silicon の macOS**。`psutil.sensors_temperatures()` は macOS では使えず、`powermetrics` は root が必要なため、外部コマンド [`macmon`](https://github.com/vladkens/macmon) を使う（sudo 不要）。Intel Mac 用の取得手段は持たない。
+- **thoth は自動インストールしない。** 使う場合は利用者が `brew install macmon` を実行する。未導入でも thoth は起動・動作し、画面と API が「取得できません」と導入のヒントを返すだけ。導入後の再起動は不要（収集のたびにコマンドを探す）。
+- `macmon pipe -s 1` を argv・`shell=False`・タイムアウト 10 秒で実行し、JSON の `temp.cpu_temp_avg` / `temp.gpu_temp_avg` を読む。`null`・0・範囲外は「読めない」とする。thoth の秘密情報の環境変数は渡さない。
+- **GPU が休止中（使用率 0%）は `gpu_temp_avg` が `null` になることが多い**（実機の macmon 0.13.0 で確認）。その回は GPU の値を保存せず、画面は「取得できません」、グラフは、続けて欠けて線が切れた区間に挟まれた値を点で描く。GPU の回復通知は、次に値が読めた回に送る。
+- launchd から起動すると `PATH` が限定されるため、`PATH` に無ければ `/opt/homebrew/bin`・`/usr/local/bin` も探す。別の場所にある場合は `temperature.command` に絶対パスを指定する。
+
+## 設定（`config.yaml` の `temperature`）
+| キー | 既定 | 説明 |
+|---|---|---|
+| `enabled` | true | 収集するか |
+| `interval` | `resources.interval` | 収集間隔（秒）。5 未満はエラー |
+| `command` | `macmon` | コマンド名か絶対パス（引数は指定できない） |
+| `warn_celsius` / `critical_celsius` | 85 / 95 | 注意・危険の閾値（℃）。CPU・GPU 共通。`critical_celsius` が `warn_celsius` 未満はエラー |
+
+保持と間引きは CPU・メモリと同じ（`resources.raw_retention_hours` を過ぎた生データは 5 分の平均・最大・最小に置き換え、`resources.retention_days` を過ぎたら削除）。テーブルは `host_temperature_sample` / `host_temperature_rollup`。
+
+## API（読み取りのみ）
+- `GET /api/temperature`: `status`（`ok` / `pending` / `unavailable` / `disabled`）、`hint`（取得できない理由と対処）、`sensor`、`interval`、閾値、`sampled_at`、`sensors`（`cpu` / `gpu` の `celsius` と `state`: `ok` / `warn` / `critical` / `unavailable`）、`has_history`（保存済みの値があるか）、`reason`（取得できない理由の区分）。
+- `GET /api/temperature/series?range=1h|6h|24h|7d`: センサーごとの `points`（`at` / `avg` / `min` / `max`）と `stats`。粒度は CPU・メモリと同じ。
+
+## 通知の条件
+- `notify.temperature`（既定 true）。Webhook が未設定なら通知しないだけで収集は続ける。
+- センサーごとに、`ok → warn → critical` と段階が上がったときに通知する。同じセンサー・段階は `notify.cooldown` の間は再通知せず、抑えた回数は期間明けにまとめて通知する。
+- 下がる判定は閾値の 2℃ 下（ヒステリシス）。超過を通知したセンサーが `ok` に戻ったら回復を通知する。
+- thoth 起動後の最初の値は基準にするだけで通知しない（起動時点の超過は通知しない）。
+- 抑制のまとめ通知には、回数に加えて現在の温度・閾値・回復したかどうかを載せる。
+- 通知は `notify.interval` ごとの最新値で判定する。`notify.interval` を `temperature.interval` より長くすると、短い超過を見落とすことがある。
+- 画面は、今は取得できなくても記録があればグラフを出し続ける。`enabled: false` でも保存済みの値の間引き・削除は続ける。
