@@ -93,7 +93,8 @@ export function blockedReason(
 ): string | null {
   if (!info.supported) return "この起動方法では切り替えできません";
   if (busy || info.switching) return "切り替え中です";
-  if (!selected || selected === info.mode) return "現在と同じモードが選ばれています";
+  if (!selected) return "切り替え先を選んでください";
+  if (selected === info.mode) return "現在と同じモードが選ばれています";
   if (!info.modes.find((m) => m.mode === selected)?.available) return "選べないモードです";
   return null;
 }

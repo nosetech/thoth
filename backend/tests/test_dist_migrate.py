@@ -301,3 +301,14 @@ def test_skipped_config_has_no_same_value_warning(deploys):
     r = _run(new, old)
     assert r.returncode == 0, r.stderr
     assert "並行稼働" not in r.stderr
+
+
+@pytest.mark.parametrize("extra", [(), ("--with-logs", "--force")])
+def test_carries_over_bind_mode(deploys, extra):
+    old, new = deploys
+    (old / "logs").mkdir(exist_ok=True)
+    (old / "logs" / "thoth.default.bind_mode").write_text("lan\n", encoding="utf-8")
+    r = _run(new, old, *extra)
+    assert r.returncode == 0, r.stderr
+    assert (new / "logs" / "thoth.default.bind_mode").read_text(encoding="utf-8") == "lan\n"
+    assert not list((new / "logs").glob("*.bak-*"))

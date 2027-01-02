@@ -20,22 +20,7 @@ case "$METHOD" in
     source "$ROOT/scripts/service_common.sh"
     plist="$(plist_path frontend)"
     [ -f "$plist" ] || { echo "plist がありません: $plist" >&2; exit 1; }
-    # 開発用は next の -H、配布版は環境変数 HOSTNAME で bind 先を決める
-    python3 -I - "$plist" "$FRONTEND_HOST" <<'PY'
-import plistlib
-import sys
-
-path, host = sys.argv[1:]
-with open(path, "rb") as f:
-    data = plistlib.load(f)
-args = data["ProgramArguments"]
-if "-H" in args:
-    args[args.index("-H") + 1] = host
-else:
-    data["EnvironmentVariables"]["HOSTNAME"] = host
-with open(path, "wb") as f:
-    plistlib.dump(data, f)
-PY
+    set_plist_host "$FRONTEND_HOST"
     bootout_svc frontend
     bootstrap_svc frontend
     ;;

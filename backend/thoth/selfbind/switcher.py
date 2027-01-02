@@ -7,6 +7,7 @@ argv・``shell=False``・``start_new_session`` で実行し、起動を確認で
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -70,6 +71,14 @@ class Frontend:
     pid: int | None
 
 
+def _norm_ip(host: str) -> str:
+    """IPv6 の表記ゆれ（省略形・大文字）を揃える。"""
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        return host
+
+
 def _same_dir(a: str | Path, b: Path) -> bool:
     return os.path.realpath(a) == os.path.realpath(b)
 
@@ -117,6 +126,12 @@ class Launcher:
             return None
         return Frontend("manual", proc.pid)
 
+    def _forget_stale_pid(self) -> None:
+        """PID が別のプロセスに再利用されていたら、スクリプトが止めないように記録を消す。"""
+        path = self.cfg.resolve_path(self.cfg.log.dir) / f"thoth.{self.cfg.instance}.frontend.pid"
+        if path.exists() and self._manual() is None:
+            path.unlink(missing_ok=True)
+
     def detect(self) -> Frontend | None:
         return self._launchd() or self._manual()
 
@@ -134,7 +149,7 @@ class Launcher:
             try:
                 for c in p.net_connections(kind="tcp"):
                     if c.status == psutil.CONN_LISTEN and c.laddr.port == self.cfg.frontend.port:
-                        hosts.add(c.laddr.ip)
+                        hosts.add(_norm_ip(c.laddr.ip))
             except psutil.Error:
                 continue
         return hosts
@@ -152,6 +167,8 @@ class Launcher:
 
     def restart(self, method: str, host: str) -> None:
         """frontend を ``host`` で起動し直す。失敗は ``RuntimeError``。"""
+        if method == "manual":
+            self._forget_stale_pid()
         log = self.cfg.resolve_path(self.cfg.log.dir) / f"thoth.{self.cfg.instance}.bind_mode.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         public = "0" if host == selfbind.LOOPBACK else "1"
@@ -182,13 +199,14 @@ class BindModeSwitcher:
         launcher: Launcher | None = None,
         *,
         notify: Callable[[str], None] | None = None,
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.cfg = cfg
         self.launcher = launcher or Launcher(cfg)
         self._notify = notify or _notify_slack
-        self._sleep = sleep
+        self._stopping = threading.Event()
+        self._sleep = sleep or self._stopping.wait
         self._monotonic = monotonic
         self._lock = threading.Lock()
         self._switching = False
@@ -205,7 +223,8 @@ class BindModeSwitcher:
         if frontend is not None:
             hosts = self.launcher.listen_hosts(frontend)
             for mode in selfbind.MODES:
-                if selfbind.host_for(self.cfg, mode) in hosts:
+                host = selfbind.host_for(self.cfg, mode)
+                if host is not None and _norm_ip(host) in hosts:
                     return mode
         return selfbind.load_mode(self.cfg)
 
@@ -259,56 +278,76 @@ class BindModeSwitcher:
         if self._thread is not None:
             self._thread.join(timeout)
 
+    def stop(self) -> None:
+        """thoth の終了時に呼ぶ。以降は確認も切り戻しもしない（停止した frontend を起こさない）。"""
+        self._stopping.set()
+        self.join(SCRIPT_TIMEOUT)
+
+    def _ready(self, host: str) -> bool:
+        frontend = self.launcher.detect()
+        return (
+            frontend is not None
+            and _norm_ip(host) in self.launcher.listen_hosts(frontend)
+            and self.launcher.responds(selfbind.url_for(host, self.cfg.frontend.port))
+        )
+
     def _wait_ready(self, host: str) -> bool:
-        url = selfbind.url_for(host, self.cfg.frontend.port)
         deadline = self._monotonic() + READY_TIMEOUT
-        while True:
-            frontend = self.launcher.detect()
-            if (
-                frontend is not None
-                and host in self.launcher.listen_hosts(frontend)
-                and self.launcher.responds(url)
-            ):
+        while not self._stopping.is_set():
+            if self._ready(host):
                 return True
             if self._monotonic() >= deadline:
-                return False
+                break
             self._sleep(1.0)
+        return False
 
     def _start(self, method: str, host: str) -> str | None:
-        """再起動して応答を確認する。成功は None、失敗は理由。"""
+        """再起動して応答を確認する。成功は None、失敗は理由（想定外の例外も失敗にする）。"""
         try:
             self.launcher.restart(method, host)
+            return None if self._wait_ready(host) else "新しい URL で応答がありません"
         except RuntimeError as e:
             return str(e)
-        return None if self._wait_ready(host) else "新しい URL で応答がありません"
+        except Exception as e:
+            logger.exception("frontend の再起動に失敗しました")
+            return f"切り替え中にエラーが発生しました（{type(e).__name__}）"
+
+    def _still_serving(self, host: str) -> bool:
+        try:
+            return self._ready(host)
+        except Exception:
+            logger.warning("frontend の状態を確認できません", exc_info=True)
+            return False
 
     def _run(self, method: str, source: str | None, target: str, old_host: str, host: str) -> None:
         ok, rolled_back, message = False, False, None
         try:
             self._sleep(RESPONSE_DELAY)
+            if self._stopping.is_set():
+                return
             previous = selfbind.load_mode(self.cfg)
             selfbind.save_mode(self.cfg, target)
             message = self._start(method, host)
             ok = message is None
             if not ok:
                 selfbind.save_mode(self.cfg, previous)
+                if self._stopping.is_set():
+                    return
                 back = self._start(method, old_host)
-                rolled_back = back is None
-                if back is not None:
+                # 停止する前に失敗した場合は、元の frontend が動き続けている
+                rolled_back = back is None or self._still_serving(old_host)
+                if not rolled_back:
                     message = f"{message}。元に戻すことにも失敗しました: {back}"
         except Exception as e:
             logger.exception("公開モードの切り替えに失敗しました")
             message = f"切り替え中にエラーが発生しました（{type(e).__name__}）"
         finally:
-            url = selfbind.url_for(
-                host if ok else old_host,
-                self.cfg.frontend.port,
-            )
-            self._finish(
-                LastResult(
-                    source, target, ok, rolled_back, message, url, datetime.now(UTC).isoformat()
-                )
-            )
+            if self._stopping.is_set() and not ok:
+                self._switching = False
+            else:
+                url = selfbind.url_for(host if ok else old_host, self.cfg.frontend.port)
+                finished_at = datetime.now(UTC).isoformat()
+                self._finish(LastResult(source, target, ok, rolled_back, message, url, finished_at))
 
     def _finish(self, result: LastResult) -> None:
         try:

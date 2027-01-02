@@ -26,6 +26,7 @@ from thoth.api import (
 )
 from thoth.api.deps import (
     get_ai_analyzer,
+    get_bind_switcher,
     get_caffeinate_manager,
     get_config,
     get_engine,
@@ -97,6 +98,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        # 公開モードの切り替え（#108）は、終了するなら切り戻さずに中断する
+        await asyncio.to_thread(get_bind_switcher().stop)
         await analyzer.stop()
         await collector.stop()
         await temperature_monitor.stop()

@@ -79,17 +79,37 @@ kill_tree() {
   kill "$pid" 2>/dev/null || true
 }
 
-# PID ファイルに記録したプロセスだけを止め、終了を待つ(最大約10秒)。引数: サービス名
+# PID とその子孫の PID を出力する
+tree_pids() {
+  local pid=$1 child
+  for child in $(pgrep -P "$pid" 2>/dev/null || true); do tree_pids "$child"; done
+  echo "$pid"
+}
+
+# 終了を待つ(最大約10秒)。引数: PID
+wait_exit() {
+  local _
+  for _ in $(seq 1 50); do
+    kill -0 "$1" 2>/dev/null || return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+# PID ファイルに記録したプロセス(と子孫)だけを止め、終了を待つ。終了しなければ SIGKILL。
+# 止められなければ PID ファイルを残して失敗する。引数: サービス名
 stop_service() {
-  local f pid _
+  local f pid pids
   f="$(pid_file "$1")"
   if is_running "$1"; then
     pid="$(cat "$f")"
+    pids="$(tree_pids "$pid")"
     kill_tree "$pid"
-    for _ in $(seq 1 50); do
-      kill -0 "$pid" 2>/dev/null || break
-      sleep 0.2
-    done
+    if ! wait_exit "$pid"; then
+      # shellcheck disable=SC2086
+      kill -9 $pids 2>/dev/null || true
+      wait_exit "$pid" || { echo "$1 を停止できません(pid $pid)" >&2; return 1; }
+    fi
     echo "$1 を停止しました"
   else
     echo "$1 は起動していません"

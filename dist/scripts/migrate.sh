@@ -303,7 +303,7 @@ if [ "$WITH_LOGS" = 1 ]; then
       rel="${f#"$OLD_LOG"/}"
       mkdir -p "$NEW_LOG/$(dirname "$rel")"
       if prepare_dest "$NEW_LOG/$rel"; then cp -p "$f" "$NEW_LOG/$rel"; fi
-    done < <(find "$OLD_LOG" -type f ! -name '*.pid' -print0) # PID ファイルは引き継がない
+    done < <(find "$OLD_LOG" -type f ! -name '*.pid' ! -name 'thoth.*.bind_mode' -print0) # PID ファイルは引き継がない(公開モードは上で引き継ぎ済み)
     echo "  コピーしました: $NEW_LOG"
   else
     echo "  旧のログディレクトリがないためスキップ: $OLD_LOG"

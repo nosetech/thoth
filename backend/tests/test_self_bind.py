@@ -1,9 +1,11 @@
 """thoth 自身の公開モードの切り替え（#108）。"""
 
+import http.client
 import os
 import plistlib
 import shutil
 import subprocess
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -363,3 +365,96 @@ def test_release_tarball_includes_restart_script():
         "scripts/restart_frontend.sh"
         in text.split("cp scripts/lib.sh", 1)[1].split('"$pkg/scripts/"', 1)[0]
     )
+
+
+def test_unexpected_error_also_rolls_back(cfg):
+    launcher = FakeLauncher()
+    calls = []
+
+    def responds(url):
+        calls.append(url)
+        if TS in url:
+            raise http.client.BadStatusLine("x")
+        return True
+
+    launcher.responds = responds
+    sw, _ = make(cfg, launcher)
+    sw.request("vpn")
+    sw.join(5)
+    assert launcher.restarts == [("manual", TS), ("manual", "127.0.0.1")]
+    assert selfbind.load_mode(cfg) is None and sw.last_result().rolled_back
+
+
+def test_failure_before_stopping_keeps_the_old_frontend(cfg):
+    launcher = FakeLauncher()
+
+    def restart(method, host):
+        raise RuntimeError("スクリプトが失敗")
+
+    launcher.restart = restart
+    sw, _ = make(cfg, launcher)
+    sw.request("lan")
+    sw.join(5)
+    assert sw.last_result().rolled_back
+
+
+def test_stop_during_switch_does_not_restart_frontend(cfg):
+    launcher = FakeLauncher()
+    launcher.broken.add(TS)
+    sent: list[str] = []
+    sw = BindModeSwitcher(cfg, launcher, notify=sent.append)
+    original = launcher.restart
+
+    def restart(method, host):
+        original(method, host)
+        sw._stopping.set()  # 再起動の直後に thoth の終了が始まった
+
+    launcher.restart = restart
+    sw.request("vpn")
+    sw.join(10)
+    assert launcher.restarts == [("manual", TS)]
+    assert selfbind.load_mode(cfg) is None and sw.switching is False and sent == []
+
+
+def test_ipv6_notation_is_normalized(cfg):
+    long_form = "FD7A:115C:A1E0:0:0:0:0:1"
+    cfg = replace(cfg, constants={"TAILSCALE_IP": long_form})
+    launcher = FakeLauncher()
+    launcher.listen_hosts = lambda f: {sw_mod._norm_ip(launcher.host)}
+    sw, _ = make(cfg, launcher)
+    sw.request("vpn")
+    sw.join(5)
+    assert sw.last_result().ok
+    assert sw.current_mode(launcher.detect()) == "vpn"
+
+
+def test_stale_pid_file_is_removed_before_restart(cfg, tmp_path):
+    pid_file = tmp_path / "thoth.t.frontend.pid"
+    pid_file.write_text(str(os.getpid()), encoding="utf-8")
+    sw_mod.Launcher(cfg)._forget_stale_pid()
+    assert not pid_file.exists()
+
+
+def test_stop_service_kills_a_process_that_ignores_sigterm(tmp_path):
+    proc = subprocess.Popen(
+        ["bash", "-c", "trap '' TERM; echo ready; while :; do sleep 0.2; done"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout.readline() == "ready\n"
+        pid_file = tmp_path / "thoth.t.frontend.pid"
+        pid_file.write_text(str(proc.pid), encoding="utf-8")
+        # kill -0 はゾンビにも成功するので、終了した子は回収しておく
+        reaper = threading.Thread(target=proc.wait)
+        reaper.start()
+        code = f"source scripts/lib.sh; PID_DIR='{tmp_path}' INSTANCE=t; stop_service frontend"
+        r = subprocess.run(
+            ["bash", "-c", code], cwd=REPO, capture_output=True, text=True, timeout=40
+        )
+        reaper.join(5)
+        assert r.returncode == 0, r.stderr
+        assert proc.returncode == -9 and not pid_file.exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()

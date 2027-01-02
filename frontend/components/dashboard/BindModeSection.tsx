@@ -123,21 +123,35 @@ export function BindModeSection({ paused }: { paused: boolean }) {
   const [confirm, setConfirm] = useState<ConfirmCfg | null>(null);
   const [live, setLive] = useState("");
   const pendingRef = useRef<PendingSwitch | null>(null);
+  // 依頼後に「切り替え中でもなく結果も変わらない」応答が続いた回数
+  const staleCount = useRef(0);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const newUrlRef = useRef<HTMLAnchorElement>(null);
 
   const setPendingSwitch = useCallback((p: PendingSwitch | null) => {
     pendingRef.current = p;
+    staleCount.current = 0;
     setPending(p);
   }, []);
 
   const load = useCallback(async () => {
     try {
+      // 依頼より前に送った取得の応答では、結果の有無を判定しない
+      const p = pendingRef.current;
       const next = await apiFetch<BindModeInfo>(PATH);
       setInfo(next);
-      const p = pendingRef.current;
-      if (p && isSettled(next, p) && next.last) {
+      if (!p || p !== pendingRef.current) return;
+      if (isSettled(next, p) && next.last) {
         setPendingSwitch(null);
         setSelected(null);
         setLive(resultTitle(next.last));
+        titleRef.current?.focus();
+      } else if (!next.switching && ++staleCount.current >= 3) {
+        setPendingSwitch(null);
+        setSelected(null);
+        const message = "切り替えの結果を確認できません。現在のモードを確認してください";
+        setOpError(message);
+        setLive(message);
       }
     } catch {
       // 再起動中は今の URL から取得できなくなるので、前の表示を保つ
@@ -150,6 +164,10 @@ export function BindModeSection({ paused }: { paused: boolean }) {
     return () => clearTimeout(t);
   }, [load]);
   usePolling(!paused || pending !== null, () => void load());
+
+  useEffect(() => {
+    if (pending) newUrlRef.current?.focus();
+  }, [pending]);
 
   const submit = useCallback(
     async (to: BindMode) => {
@@ -356,6 +374,7 @@ export function BindModeSection({ paused }: { paused: boolean }) {
             </span>
             <a
               className="inline-flex items-center gap-1 font-mono break-all underline"
+              ref={newUrlRef}
               href={pending.url}
             >
               {pending.url}
@@ -377,7 +396,7 @@ export function BindModeSection({ paused }: { paused: boolean }) {
   return (
     <section className={CARD} aria-labelledby="bind-t" aria-busy={info === undefined}>
       <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 id="bind-t" className="text-lg font-bold">
+        <h2 id="bind-t" ref={titleRef} tabIndex={-1} className="text-lg font-bold">
           公開モード
         </h2>
         {info?.mode && (

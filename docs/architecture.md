@@ -665,11 +665,11 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 
 - **再起動するのは frontend だけ**。backend は常に `127.0.0.1` で動き続け、起動確認・切り戻し・通知を担当する。
 - **IP**: `config.yaml` の `constants` → 環境変数 → `.env` の順に解決する（自動探索しない。検証は `process/env.py` の `public_ips`）。CSRF の許可オリジンも同じ解決を使う。
-- **保存**: 選んだモードは `<log.dir>/thoth.<instance>.bind_mode` に保存し、`start.sh` と `service.sh install|restart`（開発用・配布版）も使う（`service.sh start` は登録済みの plist のまま起動する。切り替え時に plist も更新するので結果は同じ）。保存されていれば両方指定でも選んだ方を使う。IP が解決できなければ警告して `127.0.0.1` で起動する。未保存なら従来どおり（両方指定はエラー）。保存を取り消すには状態ファイルを削除する。`migrate.sh` は状態ファイルを引き継ぐ。
+- **保存**: 選んだモードは `<log.dir>/thoth.<instance>.bind_mode` に保存し、`start.sh` と `service.sh install|start|restart`（開発用・配布版）も使う。launchd のログイン時の自動起動は plist の bind 先のままなので、IP が変わった場合は `service.sh restart` で反映する。保存されていれば両方指定でも選んだ方を使う。IP が解決できなければ警告して `127.0.0.1` で起動する。未保存なら従来どおり（両方指定はエラー）。保存を取り消すには状態ファイルを削除する。`migrate.sh` は状態ファイルを引き継ぐ。
 - **API**: `GET /api/self/bind-mode`（現在のモード、各モードの `available` / `reason` / `url`、`supported`、`switching`、直近の結果 `last`）。`PUT /api/self/bind-mode` は `{"mode": "local|lan|vpn"}` だけを受け付ける（CSRF 必須）。202 と新しい URL を返してから再起動する。IP 未設定・現在と同じモード・非対応の起動方法は 422、切り替え中は 409。
 - **対応する起動方法**: launchd（`service.sh`）と `start.sh`。判定は、plist の `WorkingDirectory` または PID ファイルのプロセスの作業ディレクトリが、この展開先の `frontend/` であること。`npm run dev` の手動起動と `dev-instance.sh` は対象外。名前・ポートからプロセスを探して止めない。
   - launchd: frontend の plist の bind 先（`-H` または `HOSTNAME`）だけを書き換えて登録し直す。
   - start.sh: PID ファイルの frontend だけを停止して起動し直す（起動処理は `lib.sh` の `start_frontend`）。
-- **確認と切り戻し**: 記録した PID が新しいホストの `frontend.port` で待ち受け、HTTP が応答することを確認する（最大 90 秒）。失敗したら保存値を元に戻して元のホストで起動し直す。再起動スクリプトの出力は `<log.dir>/thoth.<instance>.bind_mode.log`、直近の結果は `thoth.<instance>.bind_mode.last.json`。
+- **確認と切り戻し**: 記録した PID が新しいホストの `frontend.port` で待ち受け、HTTP が応答することを確認する（最大 90 秒）。失敗したら保存値を元に戻して元のホストで起動し直す。切り替え中に thoth を終了する場合は、保存値を戻すだけで frontend は起動し直さない。再起動スクリプトの出力は `<log.dir>/thoth.<instance>.bind_mode.log`、直近の結果は `thoth.<instance>.bind_mode.last.json`。
 - **通知**: 結果を Slack に即時送信する（`Notifier` の抑制の対象外。成功はインスタンス名・前後のモード・URL、失敗は理由と切り戻しの結果）。Webhook が未設定でも切り替えは実行する。
 - **注意**: 認証（#25）が無いため、公開中は同じネットワークの利用者もモードを切り替えられる。
