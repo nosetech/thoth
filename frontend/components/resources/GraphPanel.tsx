@@ -59,7 +59,7 @@ declare module "chart.js" {
 
 // プラグイン本体は固定で、描く範囲はオプション（options.plugins.thothGaps.ranges）から読む。
 // Chart.js の Config.plugins は setter が無く差し替えられないため、更新はオプション経由で行う。
-const gapPlugin = {
+export const gapPlugin = {
   id: "thothGaps",
   beforeDatasetsDraw(chart: ChartJs) {
     const opts = (chart.options.plugins as Record<string, unknown> | undefined)?.thothGaps as

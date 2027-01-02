@@ -20,6 +20,7 @@ from thoth.api import (
     resources,
     scheduled,
     service_health,
+    temperature,
     version,
 )
 from thoth.api.deps import (
@@ -30,6 +31,7 @@ from thoth.api.deps import (
     get_process_manager,
     get_registry_holder,
     get_resource_collector,
+    get_temperature_monitor,
 )
 from thoth.db.migrate import upgrade_db
 from thoth.errors.detector import ErrorDetector
@@ -48,7 +50,7 @@ BACKEND_HOST = "127.0.0.1"
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     """ヘルスチェック（#12）・自動再起動（#13）・エラー検知（#16）・Slack 通知（#17）・
-    CPU・メモリ収集（#18）・AI ログ分析（#20）の常駐ループ。
+    CPU・メモリ収集（#18）・PC の温度収集（#95）・AI ログ分析（#20）の常駐ループ。
 
     設定・DB が不正なら起動しない。Slack の Webhook が未設定なら通知だけ無効にして起動する。
     """
@@ -75,9 +77,12 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
             cfg.notify,
             url,
             cfg.instance,
+            temperature=cfg.temperature,
+            temperature_interval=get_temperature_monitor().interval,
         )
     collector = get_resource_collector()
     analyzer = get_ai_analyzer()
+    temperature_monitor = get_temperature_monitor()
     # スリープ防止（#78）: 有効のままなら起動し直す。終了処理では止めない（-w に任せる）
     await asyncio.to_thread(get_caffeinate_manager().restore)
     monitor.start()
@@ -86,12 +91,14 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     if notifier is not None:
         notifier.start()
     collector.start()
+    temperature_monitor.start()
     analyzer.start()
     try:
         yield
     finally:
         await analyzer.stop()
         await collector.stop()
+        await temperature_monitor.stop()
         if notifier is not None:
             await notifier.stop()
         await detector.stop()
@@ -106,6 +113,7 @@ app.include_router(scheduled.router)
 app.include_router(logs.router)
 app.include_router(errors.router)
 app.include_router(resources.router)
+app.include_router(temperature.router)
 app.include_router(ai.router)
 app.include_router(auto_restart.router)
 app.include_router(apps.router)

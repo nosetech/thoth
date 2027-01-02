@@ -37,6 +37,7 @@ THOTH_FRONTEND_MODE=dev scripts/start.sh # frontend を開発サーバで起動
 - ログと PID は `log.dir`（既定 `logs/`）に置く。backend は常に `127.0.0.1`。
 - 常時起動（macOS / launchd）: `scripts/service.sh install|uninstall|start|stop|restart|status`。plist のテンプレートは `scripts/com.nosetech.thoth.*.plist.example`。`start.sh` とは併用できない。事前に `backend/` で `uv sync`、`frontend/` で `npm ci` を済ませる。
 - `ps` 上のプロセス名は `thoth-backend` / `thoth-frontend`（`.env` / 環境変数の `BACKEND_PROCESS_NAME` / `FRONTEND_PROCESS_NAME` で変更。空文字なら変更しない）。
+- PC の CPU・GPU 温度の表示・通知を使う場合だけ、`brew install macmon` が必要（Apple Silicon。無くても起動する）。
 - 動作確認用の別インスタンス（空きポート・専用の設定/DB/ログ・`apps` は空）: `scripts/dev-instance.sh start|stop|status`。
 
 ## テスト・検査

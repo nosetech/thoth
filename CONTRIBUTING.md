@@ -4,6 +4,7 @@
   - 例外: リリース PR（`release/v<version>`）だけは `master` 宛に作る（下記「リリース手順」）。
 - PR 本文に対応 issue を独立した行で `Closes #<番号>` と書く（直後に日本語を続けない）。
 - issue ラベル: `status:todo` / `status:in-progress` / `status:in-review` / `status:closed` / `needs-human-decision` / `phase:N`。
+- 開発環境で PC の温度（#95）を確認する場合は `brew install macmon` が必要（任意。テストはコマンド実行をモックするので不要）。
 - CI（`.github/workflows/ci.yml`）が通ること。検査コマンドは README を参照。
 - 設計方針は `docs/architecture.md` に従う。
 - マイグレーション（`backend/thoth/db/migrations/versions/`）は `thoth.db.models` などアプリのコードを import しない。型は `sa.DateTime()` など固定の SQLAlchemy 型で書く（モデル変更で過去のマイグレーションの挙動が変わらないようにするため）。モデルとの一致は `test_migration_matches_models` で担保する。

@@ -61,6 +61,7 @@ class NotifyConfig:
     auto_restart: bool = True  # 自動再起動の上限到達を通知する
     cooldown: int = 600  # 同じ対象を再通知しない秒数（その間の件数はまとめて後で通知）
     include_line: bool = True  # エラー検知の通知にログ行（先頭 200 文字）を含める
+    temperature: bool = True  # PC の温度の閾値超過と回復を通知する（#95）
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,17 @@ class ResourcesConfig:
     raw_retention_hours: int = (
         24  # 生データ（収集間隔ごと）の保持期間（時間）。以降は 5 分平均に間引く
     )
+
+
+@dataclass(frozen=True)
+class TemperatureConfig:
+    """PC の CPU・GPU 温度の収集（#95）。Apple Silicon の macmon を使う。"""
+
+    enabled: bool = True  # 取得できない環境では何も保存しない
+    interval: int | None = None  # 収集間隔（秒）。省略時は resources.interval
+    command: str = "macmon"  # 実行するコマンド（名前か絶対パス）
+    warn_celsius: float = 85.0
+    critical_celsius: float = 95.0
 
 
 CAFFEINATE_FLAGS = ("-i", "-d", "-m", "-s", "-u")
@@ -142,6 +154,7 @@ class Config:
     github: GithubConfig = field(default_factory=GithubConfig)
     caffeinate: CaffeinateConfig = field(default_factory=CaffeinateConfig)
     self_monitor: SelfMonitorConfig = field(default_factory=SelfMonitorConfig)
+    temperature: TemperatureConfig = field(default_factory=TemperatureConfig)
     # 全体共通の定数（#92）。アプリの env の ``${NAME}`` の展開元（thoth の環境変数より優先）
     constants: dict[str, str] = field(default_factory=dict)
     # アプリが modes を省略したときに使う既定（モード名 → env）
@@ -203,6 +216,7 @@ def _notify(data: dict[str, Any]) -> NotifyConfig:
         auto_restart=_bool(data.get("auto_restart", d.auto_restart), "notify.auto_restart"),
         cooldown=_positive(data.get("cooldown", d.cooldown), "notify.cooldown"),
         include_line=_bool(data.get("include_line", d.include_line), "notify.include_line"),
+        temperature=_bool(data.get("temperature", d.temperature), "notify.temperature"),
     )
 
 
@@ -222,6 +236,38 @@ def _resources(data: dict[str, Any]) -> ResourcesConfig:
             data.get("raw_retention_hours", d.raw_retention_hours),
             "resources.raw_retention_hours",
         ),
+    )
+
+
+def _celsius(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not 0 < value < 150:
+        raise ConfigError(f"{name} は 0 より大きく 150 未満の数値で指定してください")
+    return float(value)
+
+
+def _temperature(data: dict[str, Any]) -> TemperatureConfig:
+    d = TemperatureConfig()
+    interval = data.get("interval", d.interval)
+    if interval is not None:
+        interval = _positive(interval, "temperature.interval")
+        if interval < RESOURCES_MIN_INTERVAL:
+            raise ConfigError(
+                f"temperature.interval は {RESOURCES_MIN_INTERVAL} 以上の整数で指定してください"
+            )
+    warn = _celsius(data.get("warn_celsius", d.warn_celsius), "temperature.warn_celsius")
+    critical = _celsius(
+        data.get("critical_celsius", d.critical_celsius), "temperature.critical_celsius"
+    )
+    if critical < warn:
+        raise ConfigError(
+            "temperature.critical_celsius は temperature.warn_celsius 以上にしてください"
+        )
+    return TemperatureConfig(
+        enabled=_bool(data.get("enabled", d.enabled), "temperature.enabled"),
+        interval=interval,
+        command=_nonempty_str(data.get("command", d.command), "temperature.command"),
+        warn_celsius=warn,
+        critical_celsius=critical,
     )
 
 
@@ -329,6 +375,7 @@ def parse_config(raw: Any) -> Config:
         "github",
         "caffeinate",
         "self_monitor",
+        "temperature",
         "constants",
         "modes",
     }
@@ -349,6 +396,7 @@ def parse_config(raw: Any) -> Config:
     gh = _section(raw.get("github"), "github", GithubConfig)
     cf = _section(raw.get("caffeinate"), "caffeinate", CaffeinateConfig)
     sm = _section(raw.get("self_monitor"), "self_monitor", SelfMonitorConfig)
+    tm = _section(raw.get("temperature"), "temperature", TemperatureConfig)
     days = _positive(hl.get("retention_days", d.health.retention_days), "health.retention_days")
     return Config(
         instance=_nonempty_str(raw.get("instance", d.instance), "instance"),
@@ -372,6 +420,7 @@ def parse_config(raw: Any) -> Config:
         self_monitor=SelfMonitorConfig(
             enabled=_bool(sm.get("enabled", d.self_monitor.enabled), "self_monitor.enabled")
         ),
+        temperature=_temperature(tm),
         constants=_constants(raw.get("constants")),
         modes=_modes(raw.get("modes")),
     )

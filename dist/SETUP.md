@@ -9,6 +9,7 @@ thoth は認証を持たず、登録したアプリの起動・停止やログ�
 - Apple Silicon の Mac（frontend は macOS arm64 でビルドしている）
 - Python 3.11 以上と [uv](https://docs.astral.sh/uv/)
 - Node.js 22 以上（frontend はビルド済みのため `npm` やビルドは不要）
+- 任意: PC の CPU・GPU 温度を見る場合は [`macmon`](https://github.com/vladkens/macmon)（`brew install macmon`。sudo 不要）。thoth は自動インストールしません。無くても起動し、温度の欄が「取得できません」になるだけです
 
 ## 1. 展開と依存の導入
 

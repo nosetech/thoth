@@ -1,7 +1,8 @@
 """Slack 通知の常駐ループ（設計: docs/architecture.md「Slack 通知（#17）」）。
 
 - ``notify.interval`` ごとに、新しいエラー検知（#16）・ヘルスチェックの異常と回復（#12）・
-  自動再起動の上限到達（#13）を調べ、条件に一致したものを 1 通の Slack メッセージにまとめて送る。
+  自動再起動の上限到達（#13）・PC の温度の閾値超過と回復（#95）を調べ、条件に一致したものを
+  1 通の Slack メッセージにまとめて送る。
 - 連投の抑制: 同じ対象（エラー検知はアプリ・サービス・ルール、ヘルスと自動再起動はサービス）は
   ``notify.cooldown`` 秒の間は再通知しない。その間の件数は数えておき、期間が明けたら
   「前回の通知後に n 件」とまとめて 1 回通知する。
@@ -15,23 +16,28 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session
 
 from thoth.apps.registry import RegistryHolder
 from thoth.apps.schema import ProcessService
-from thoth.config import NOTIFY_SEVERITIES, NotifyConfig
-from thoth.db.models import ErrorEvent, ServiceSupervision
+from thoth.config import NOTIFY_SEVERITIES, NotifyConfig, TemperatureConfig
+from thoth.db.models import ErrorEvent, HostTemperatureSample, ServiceSupervision
 from thoth.health.monitor import ServiceHealth, service_health
 from thoth.notify import slack
 from thoth.process.manager import ProcessManager
+from thoth.resources.temperature import SENSORS, level_of
 
 logger = logging.getLogger(__name__)
 
 MAX_ITEMS = 20  # 1 通に載せる上限（超えた分は件数のみ）
 LINE_PREVIEW = 200
 MAX_EVENTS_PER_TICK = 5000
+HYSTERESIS_CELSIUS = 2.0  # 閾値付近で超過と回復を繰り返さないための幅
+_LEVELS = ("ok", "warn", "critical")
+_LEVEL_TEXT = {"warn": ("注意", ":thermometer:"), "critical": ("危険", ":fire:")}
 
 Key = tuple[str, ...]
 
@@ -100,6 +106,8 @@ class Notifier:
         instance: str = "default",
         sender: Callable[[str, str], bool] = slack.send,
         clock: Callable[[], float] = time.monotonic,
+        temperature: TemperatureConfig | None = None,
+        temperature_interval: int = 30,
     ):
         self._engine = engine
         self._holder = holder
@@ -117,6 +125,14 @@ class Notifier:
         self._gave_up: set[tuple[str, str]] | None = None
         self._health: dict[tuple[str, str], str] = {}
         self._alerted: set[tuple[str, str]] = set()  # 異常を通知済みのサービス（回復を通知する）
+        self._temp = temperature
+        # これより古い値は使わない（起動前の値を「今」の状態にしないため、起動時刻も下限にする）
+        self._temp_max_age = timedelta(seconds=max(temperature_interval * 3, 60))
+        self._started_at = datetime.now(UTC)
+        self._temp_level: dict[str, str] = {}
+        self._temp_value: dict[str, float] = {}
+        self._temp_fresh: set[str] = set()  # 今回の収集で新しい値があるセンサー
+        self._temp_alerted: set[str] = set()  # 超過を通知済みのセンサー（回復を通知する）
         self._failing = False
         self._task: asyncio.Task | None = None
 
@@ -240,6 +256,83 @@ class Notifier:
             items.append(text)
         return items
 
+    def _latest_temperature(self, sensor: str) -> float | None:
+        since = max(self._started_at, datetime.now(UTC) - self._temp_max_age)
+        with Session(self._engine) as s:
+            return s.scalar(
+                select(HostTemperatureSample.celsius)
+                .where(
+                    HostTemperatureSample.sampled_at >= since,
+                    HostTemperatureSample.sensor == sensor,
+                )
+                .order_by(HostTemperatureSample.sampled_at.desc())
+                .limit(1)
+            )
+
+    def _next_level(self, prev: str | None, celsius: float) -> str:
+        """下がるときだけ閾値より HYSTERESIS_CELSIUS 低くなるまで保つ。"""
+        warn, critical = self._temp.warn_celsius, self._temp.critical_celsius
+        level = level_of(celsius, warn, critical)
+        if prev is None or _LEVELS.index(level) >= _LEVELS.index(prev):
+            return level
+        held = level_of(celsius + HYSTERESIS_CELSIUS, warn, critical)
+        return min(prev, held, key=_LEVELS.index)
+
+    def _collect_temperature(self, now: float) -> list[str]:
+        items: list[str] = []
+        for sensor in SENSORS:
+            celsius = self._latest_temperature(sensor)
+            if celsius is None:
+                self._temp_fresh.discard(sensor)
+                continue
+            self._temp_fresh.add(sensor)
+            prev = self._temp_level.get(sensor)
+            level = self._next_level(prev, celsius)
+            self._temp_level[sensor] = level
+            self._temp_value[sensor] = celsius
+            if prev is None:  # 起動時点の超過は通知しない
+                continue
+            name = f"{sensor.upper()} 温度"
+            if _LEVELS.index(level) > _LEVELS.index(prev):
+                word, icon = _LEVEL_TEXT[level]
+                limit = getattr(self._temp, f"{level}_celsius")
+                label = f"{icon} {name}が{word}の閾値を超えました"
+                total = self._throttle.submit(("temperature", sensor, level), now, 1, label)
+                if total is None:
+                    continue
+                self._temp_alerted.add(sensor)
+                text = f"{label}: {celsius:.1f}℃（閾値 {limit:g}℃）"
+                if total > 1:
+                    text += f"（前回の通知後に {total - 1} 回超えました）"
+                items.append(text)
+            elif level == "ok" and sensor in self._temp_alerted:
+                self._temp_alerted.discard(sensor)
+                items.append(
+                    f":white_check_mark: {name}が回復しました: {celsius:.1f}℃"
+                    f"（閾値 {self._temp.warn_celsius:g}℃）"
+                )
+        return items
+
+    def _temperature_summary(self, sensor: str, level: str, count: int, label: str) -> str:
+        """抑制した超過のまとめ。今の温度と、回復したかどうかを添える。"""
+        current_level = self._temp_level.get(sensor, "ok")
+        if current_level != "ok":  # 超過が続いていればここが通知になるので、回復も伝える
+            self._temp_alerted.add(sensor)
+        limit = getattr(self._temp, f"{level}_celsius")
+        if sensor not in self._temp_fresh:
+            state = "現在値は不明"
+        else:
+            celsius = self._temp_value[sensor]
+            if celsius >= limit:
+                word = "現在も超過"
+            elif current_level == "ok":
+                word = "現在は回復"
+            else:
+                word = "現在は閾値未満に低下"
+            state = f"{word}: {celsius:.1f}℃"
+        note = f"通知を抑制していました。{state}、閾値 {limit:g}℃"
+        return f"{label}: 前回の通知後に {count} 回（{note}）"
+
     # --- 送信 ---
 
     def collect(self) -> list[str]:
@@ -249,7 +342,12 @@ class Notifier:
             items += self._collect_health(now)
         if self._cfg.auto_restart:
             items += self._collect_auto_restart(now)
-        for _key, count, label in self._throttle.due(now):
+        if self._cfg.temperature and self._temp is not None:
+            items += self._collect_temperature(now)
+        for key, count, label in self._throttle.due(now):
+            if key[0] == "temperature":
+                items.append(self._temperature_summary(key[1], key[2], count, label))
+                continue
             items.append(f"{label}: 前回の通知後に {count} 件（通知を抑制していました）")
         return items
 
