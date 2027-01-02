@@ -18,6 +18,7 @@ from thoth.notify import slack
 from thoth.process.manager import ProcessManager
 from thoth.resources.collector import ResourceCollector
 from thoth.resources.temperature import MacmonSensor, TemperatureMonitor
+from thoth.selfbind.switcher import BindModeSwitcher
 from thoth.selfmon.builtin import build_builtin_app, builtin_pid
 
 
@@ -95,6 +96,11 @@ def get_issue_creator() -> IssueCreator:
 @lru_cache
 def get_caffeinate_manager() -> CaffeinateManager:
     return CaffeinateManager(get_engine(), get_config().caffeinate)
+
+
+@lru_cache
+def get_bind_switcher() -> BindModeSwitcher:
+    return BindModeSwitcher(get_config())
 
 
 def get_session() -> Iterator[Session]:

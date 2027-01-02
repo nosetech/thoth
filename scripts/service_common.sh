@@ -65,6 +65,26 @@ PY
   plutil -lint "$(plist_path "$svc")" >/dev/null
 }
 
+# frontend の plist の bind 先だけを書き換える(他の値は保つ)。引数: ホスト
+# 開発用は next の -H、配布版は環境変数 HOSTNAME で bind 先を決める
+set_plist_host() {
+  python3 -I - "$(plist_path frontend)" "$1" <<'PY'
+import plistlib
+import sys
+
+path, host = sys.argv[1:]
+with open(path, "rb") as f:
+    data = plistlib.load(f)
+args = data["ProgramArguments"]
+if "-H" in args:
+    args[args.index("-H") + 1] = host
+else:
+    data["EnvironmentVariables"]["HOSTNAME"] = host
+with open(path, "wb") as f:
+    plistlib.dump(data, f)
+PY
+}
+
 # bootout は非同期に終わるため、登録が消えるまで待つ(最大約10秒)。失敗しても続行する
 bootout_svc() {
   local _
@@ -126,7 +146,14 @@ service_main() {
       refuse_if_manual_running
       for svc in "${SERVICES[@]}"; do
         [ -f "$(plist_path "$svc")" ] || { echo "$svc は未登録です。先に scripts/service.sh install を実行してください" >&2; exit 1; }
-        if service_loaded "$svc"; then echo "$svc は既に起動しています"; else bootstrap_svc "$svc"; echo "$svc を起動しました"; fi
+        if service_loaded "$svc"; then
+          echo "$svc は既に起動しています"
+        else
+          # 公開モードが保存されていれば plist の bind 先に反映する(#108)
+          if [ "$svc" = frontend ] && saved_bind_mode >/dev/null; then set_plist_host "$FRONTEND_HOST"; fi
+          bootstrap_svc "$svc"
+          echo "$svc を起動しました"
+        fi
       done
       ;;
     stop)

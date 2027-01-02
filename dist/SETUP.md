@@ -41,6 +41,7 @@ cp .env.example .env && chmod 600 .env             # frontend の公開先IP・S
 | `BACKEND_PROCESS_NAME` / `FRONTEND_PROCESS_NAME` | `ps` 上のプロセス名。未設定なら `thoth-backend` / `thoth-frontend`、空文字なら変更しない |
 
 - `LAN_IP` と `TAILSCALE_IP` を両方指定すると起動時エラーになります（どちらか一方だけ指定）。どちらも未指定なら `127.0.0.1`（ローカルのみ）で待ち受けます。`0.0.0.0` は使いません。
+- ダッシュボードの「公開モード」で、ローカル / LAN / Tailscale を切り替えて frontend だけを再起動できます。この場合は `.env` に `LAN_IP` と `TAILSCALE_IP` を両方指定しておけます。選んだモードは次回の起動にも使われ（`logs/thoth.<instance>.bind_mode` を削除すると取り消し）、IP が解決できなければ `127.0.0.1` で起動します。認証が無いため、公開中は同じネットワークの利用者も切り替えられます。
 - backend は常に `127.0.0.1` で待ち受けます。ブラウザは frontend のポートだけにアクセスし、`/api/*` は frontend が backend へ中継します（ポートを変えてもビルドし直す必要はありません）。
 - Webhook URL はログ・画面に出力せず、thoth が起動する管理対象アプリにも渡しません。`.env` の権限は `600` を推奨します。
 - `.env` はシェルとして実行せず、`KEY=VALUE` の行だけを読みます（値は `"..."` / `'...'` で囲んでもよい）。

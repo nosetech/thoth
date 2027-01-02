@@ -221,10 +221,10 @@ apps:
 ## セキュリティ方針
 - **起動コマンドは設定ファイルでの登録のみ**。API は `app_id` / `service_id` と操作種別（start/stop/restart）しか受け取らず、コマンド文字列・環境変数・作業ディレクトリを入力として受け付けない。
 - コマンドは argv 配列で `shell=False` 実行。`${VAR}` 展開は許可リスト（`LAN_IP` / `TAILSCALE_IP` と、定義済み `env` のキー）のみで、展開結果をシェルに渡さない。
-- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および `config.yaml` の `constants` か thoth の環境変数の `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
+- **CSRF 対策**: 変更系 API（POST/PUT/PATCH/DELETE）は、`Origin`（無ければ `Referer`）が thoth の frontend オリジン（`127.0.0.1:<frontend.port>` / `localhost:<frontend.port>`、および `config.yaml` の `constants`・thoth の環境変数・`.env` の `LAN_IP` / `TAILSCALE_IP` が有効な IP のとき `<その IP>:<frontend.port>`）と一致しない場合は 403 とし、あわせてカスタムヘッダ `X-Thoth-Request: 1` を必須とする。悪意ある Web ページからのクロスサイト POST で start/stop/reload を実行させないため。frontend の Route Handler がヘッダを付与して中継する。認証（#25）導入前の最低限の防御であり、認証導入後も維持する。
 - 設定ファイル自体が実行権限を持つため、`config/` は所有者のみ書込可（`0600`/`0700` を推奨、起動時に group/other 書込可なら警告）。
 - ログ・API 応答では環境変数の値を既定でマスクする（キー名のみ表示）。ヘルスチェック URL のホストはループバックと thoth 自身の許可リスト変数に限定し、SSRF を防ぐ。
-- **認証（#25 との関係）**: 現段階の thoth は `127.0.0.1` 固定でローカル利用のみのため認証は設けない。ただし start/stop/reload など変更系 API は、認証導入時に保護対象として一括で扱えるよう、`/api/apps/{id}/services/{id}/(start|stop|restart)`、`/api/apps/{id}/(start|stop|restart)` と `/api/config/reload` に集約する。認証方式は #25 で決定する。LAN/VPN からの操作は、frontend を `LAN_IP` / `TAILSCALE_IP` で公開した場合にその Origin を CSRF で許可することで可能にしている（認証は無いため、信頼できるネットワークでのみ公開すること。backend は常に `127.0.0.1`）。
+- **認証（#25 との関係）**: 現段階の thoth は `127.0.0.1` 固定でローカル利用のみのため認証は設けない。ただし start/stop/reload など変更系 API は、認証導入時に保護対象として一括で扱えるよう、`/api/apps/{id}/services/{id}/(start|stop|restart)`、`/api/apps/{id}/(start|stop|restart)` と `/api/config/reload` に集約する（公開モードの切り替え `PUT /api/self/bind-mode`（#108）も保護対象に含める）。認証方式は #25 で決定する。LAN/VPN からの操作は、frontend を `LAN_IP` / `TAILSCALE_IP` で公開した場合にその Origin を CSRF で許可することで可能にしている（認証は無いため、信頼できるネットワークでのみ公開すること。backend は常に `127.0.0.1`）。
 
 ## 将来拡張
 - `kind: cloud`: スキーマ上は予約。想定は `provider` / `endpoint` / `healthcheck`（http）/ 認証情報参照（env 名のみ）で、起動/停止は対象外（監視のみ）。実装時に別 issue で設計する。
@@ -333,7 +333,7 @@ apps:
 
 # ダッシュボード（#58）
 
-`/`（`frontend/app/page.tsx`、`frontend/components/DashboardView.tsx`、`frontend/components/dashboard/useDashboardData.ts`、ロジックは `frontend/lib/dashboard.ts`）。**参照専用**で、起動・停止などの操作は置かず、各項目から `/apps` へ誘導する。デザインは `docs/design-prompt-ui-dashboard.md` の指示で追加したもの。新規の backend API は作らず、既存 API だけで構成する。
+`/`（`frontend/app/page.tsx`、`frontend/components/DashboardView.tsx`、`frontend/components/dashboard/useDashboardData.ts`、ロジックは `frontend/lib/dashboard.ts`）。**参照専用**で、起動・停止などの操作は置かず、各項目から `/apps` へ誘導する（例外は thoth 自身の公開モードの切り替えだけ。「公開モードの切り替え（#108）」）。デザインは `docs/design-prompt-ui-dashboard.md` の指示で追加したもの。新規の backend API は作らず、既存 API だけで構成する。
 
 - データ: `/api/apps`、`/api/apps/{id}/status`、`/api/service-health`（＋サービスごとの `/history?limit=10`、直近の推移表示用）、`/api/scheduled`、`/api/auto-restart` を 5 秒ごとに取得（`usePolling`。タブ非表示中は停止し、表示に戻ると即時 1 回更新。`/apps` と共通）。最終更新・更新・一時停止は `ShellStatusProvider` 経由でシェルへ公開する。
 - 構成: 全体サマリ（登録アプリ・実行中・停止中・一部起動、サービス稼働数。定期ジョブは稼働/停止の集計に含めない）/ 要対応（自動再起動の上限到達 → ヘルス異常・定期ジョブの失敗/遅延 → 自動再起動の試行中の順）/ アプリごとの状態 / ヘルスチェックの直近状態 / 定期ジョブ。
@@ -658,3 +658,18 @@ Mac がアイドルスリープすると、管理対象のサービスと thoth 
 - 抑制のまとめ通知には、回数に加えて現在の温度・閾値・回復したかどうかを載せる。
 - 通知は `notify.interval` ごとの最新値で判定する。`notify.interval` を `temperature.interval` より長くすると、短い超過を見落とすことがある。
 - 画面は、今は取得できなくても記録があればグラフを出し続ける。`enabled: false` でも保存済みの値の間引き・削除は続ける。
+
+# 公開モードの切り替え（#108）
+
+ダッシュボードから thoth 自身の frontend の bind 先を「ローカル（`127.0.0.1`）/ LAN（`LAN_IP`）/ Tailscale（`TAILSCALE_IP`）」で切り替える（実装: `backend/thoth/selfbind/`、`backend/thoth/api/self_bind.py`、`scripts/restart_frontend.sh`、`frontend/components/dashboard/BindModeSection.tsx`）。アプリの起動モード（#6）とは別で、管理対象アプリには作用しない。デザインは `docs/design-prompt-ui-bind-mode.md` の指示で追加した `feature-108-bind-mode.html`。
+
+- **再起動するのは frontend だけ**。backend は常に `127.0.0.1` で動き続け、起動確認・切り戻し・通知を担当する。
+- **IP**: `config.yaml` の `constants` → 環境変数 → `.env` の順に解決する（自動探索しない。検証は `process/env.py` の `public_ips`）。CSRF の許可オリジンも同じ解決を使う。
+- **保存**: 選んだモードは `<log.dir>/thoth.<instance>.bind_mode` に保存し、`start.sh` と `service.sh install|start|restart`（開発用・配布版）も使う。launchd のログイン時の自動起動は plist の bind 先のままなので、IP が変わった場合は `service.sh restart` で反映する。保存されていれば両方指定でも選んだ方を使う。IP が解決できなければ警告して `127.0.0.1` で起動する。未保存なら従来どおり（両方指定はエラー）。保存を取り消すには状態ファイルを削除する。`migrate.sh` は状態ファイルを引き継ぐ。
+- **API**: `GET /api/self/bind-mode`（現在のモード、各モードの `available` / `reason` / `url`、`supported`、`switching`、直近の結果 `last`）。`PUT /api/self/bind-mode` は `{"mode": "local|lan|vpn"}` だけを受け付ける（CSRF 必須）。202 と新しい URL を返してから再起動する。IP 未設定・現在と同じモード・非対応の起動方法は 422、切り替え中は 409。
+- **対応する起動方法**: launchd（`service.sh`）と `start.sh`。判定は、plist の `WorkingDirectory` または PID ファイルのプロセスの作業ディレクトリが、この展開先の `frontend/` であること。`npm run dev` の手動起動と `dev-instance.sh` は対象外。名前・ポートからプロセスを探して止めない。
+  - launchd: frontend の plist の bind 先（`-H` または `HOSTNAME`）だけを書き換えて登録し直す。
+  - start.sh: PID ファイルの frontend だけを停止して起動し直す（起動処理は `lib.sh` の `start_frontend`）。
+- **確認と切り戻し**: 記録した PID が新しいホストの `frontend.port` で待ち受け、HTTP が応答することを確認する（最大 90 秒）。失敗したら保存値を元に戻して元のホストで起動し直す。切り替え中に thoth を終了する場合は、保存値を戻すだけで frontend は起動し直さない。再起動スクリプトの出力は `<log.dir>/thoth.<instance>.bind_mode.log`、直近の結果は `thoth.<instance>.bind_mode.last.json`。
+- **通知**: 結果を Slack に即時送信する（`Notifier` の抑制の対象外。成功はインスタンス名・前後のモード・URL、失敗は理由と切り戻しの結果）。Webhook が未設定でも切り替えは実行する。
+- **注意**: 認証（#25）が無いため、公開中は同じネットワークの利用者もモードを切り替えられる。

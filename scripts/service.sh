@@ -7,6 +7,7 @@
 #   stop      : 停止する(plist は残るため、次回ログイン時に再び起動する。恒久的に止めるなら uninstall)
 #   restart   : 設定(config.yaml / LAN_IP / TAILSCALE_IP)を読み直して plist を再生成し、再起動する
 # frontend の bind 先は install / restart 時の LAN_IP / TAILSCALE_IP(どちらか一方)で決まる。
+# ダッシュボードで公開モードを選んでいる場合は、そのモードが優先される(#108)。
 set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 

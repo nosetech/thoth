@@ -67,6 +67,7 @@ self_monitor:                 # thoth 自身（backend / frontend）の監視（
 
 # 全体共通の定数（アプリの env の ${NAME} の展開元。優先順位: アプリ/サービス/モードの env ＞ ここ ＞ thoth の環境変数）
 # LAN_IP / TAILSCALE_IP はここに書く代わりに、thoth 起動時の環境変数（.env）で渡してもよい（同名ならここが優先）
+# ダッシュボードの公開モードの切り替え（#108）を使う場合は、LAN_IP / TAILSCALE_IP を両方指定してよい
 # constants:
 #   LAN_IP: "192.168.1.10"
 #   TAILSCALE_IP: "100.64.0.1"
